@@ -37,9 +37,14 @@ func (c *Client) FetchReelsTrayReelIDs(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fetch reels tray: %w", err)
 	}
+	// Tray ids arrive as numbers ("<user pk>_<reel ts>" is NOT the
+	// shape here: each tray item's id is the user pk as a bare
+	// number) or strings depending on client version. Accept both
+	// via a raw-message flex parse; a strict string field failed
+	// live with "cannot unmarshal number".
 	var tray struct {
 		Tray []struct {
-			ID string `json:"id"`
+			ID flexID `json:"id"`
 		} `json:"tray"`
 	}
 	if err := json.Unmarshal(body, &tray); err != nil {
@@ -47,12 +52,31 @@ func (c *Client) FetchReelsTrayReelIDs(ctx context.Context) ([]string, error) {
 	}
 	ids := make([]string, 0, len(tray.Tray))
 	for _, item := range tray.Tray {
-		if item.ID != "" {
-			ids = append(ids, item.ID)
+		if id := item.ID.String(); id != "" {
+			ids = append(ids, id)
 		}
 	}
 	return ids, nil
 }
+
+// flexID accepts a JSON string or number id.
+type flexID string
+
+func (f *flexID) UnmarshalJSON(b []byte) error {
+	b = []byte(strings.TrimSpace(string(b)))
+	if len(b) > 0 && b[0] == '"' {
+		var str string
+		if err := json.Unmarshal(b, &str); err != nil {
+			return err
+		}
+		*f = flexID(str)
+		return nil
+	}
+	*f = flexID(string(b))
+	return nil
+}
+
+func (f flexID) String() string { return string(f) }
 
 // FetchReelsTrayRaw is FetchReelsTrayReelIDs without parsing, for probes.
 func (c *Client) FetchReelsTrayRaw(ctx context.Context) ([]byte, error) {
@@ -131,9 +155,11 @@ func ReelItemRawCount(body []byte) int {
 
 // ReelIDsFromTrayRaw extracts tray reel ids from a raw tray body (probes).
 func ReelIDsFromTrayRaw(body []byte) []string {
+	// Same flex parse as FetchReelsTrayReelIDs: tray ids may be
+	// numbers, and a strict string field silently yields zero ids.
 	var tray struct {
 		Tray []struct {
-			ID string `json:"id"`
+			ID flexID `json:"id"`
 		} `json:"tray"`
 	}
 	if json.Unmarshal(body, &tray) != nil {
@@ -141,8 +167,8 @@ func ReelIDsFromTrayRaw(body []byte) []string {
 	}
 	ids := make([]string, 0, len(tray.Tray))
 	for _, item := range tray.Tray {
-		if item.ID != "" {
-			ids = append(ids, item.ID)
+		if id := item.ID.String(); id != "" {
+			ids = append(ids, id)
 		}
 	}
 	return ids
