@@ -20,7 +20,10 @@ min_full_reconnect_interval_seconds: 3600
 # Interval to force refresh the connection (full reconnect), default is 20 hours. Set 0 to disable force refreshes.
 force_refresh_interval_seconds: 72000
 # Should connection state be cached to allow quicker restarts?
-cache_connection_state: false
+cache_connection_state: true
+  # Resume the previous session (same device/token) across restarts
+  # instead of a cold full reconnect, which re-registers the socket
+  # and correlates with the session being invalidated minutes later.
 # Should the bridge mark you as online when you send typing
 # notifications? Currently, this only has an effect for E2EE chats on
 # Facebook/Messenger. Full presence bridging is not supported.

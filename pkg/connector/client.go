@@ -261,6 +261,10 @@ func (m *MetaClient) connect(ctx context.Context) {
 
 const MaxConnectRetries = 10
 
+// tokenInvalidatedRechecks bounds the re-checks before a login redirect
+// at connect time is treated as a dead session (see connectWithRetry).
+const tokenInvalidatedRechecks = 3
+
 func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts int) {
 	if m.LoginMeta.Platform == types.Instagram {
 		m.permanentErrored.Store(true)
@@ -328,6 +332,27 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 	currentUser, initialTable, err := cli.LoadMessagesPage(ctx)
 	if err == nil {
 		m.loadMessagesDone.Store(true)
+	}
+	if err != nil && (errors.Is(err, httpclient.ErrTokenInvalidated) || errors.Is(err, httpclient.ErrUserIDIsZero)) && attempts < tokenInvalidatedRechecks {
+		// A login redirect right after a reconnect is not proof the
+		// stored session is dead: Meta serves one transiently while a
+		// freshly (re)registered socket/token is still propagating, and
+		// clearing + saving nil cookies here makes a recoverable blip
+		// permanent. Re-check a few times with backoff; only a failure
+		// that persists is treated as invalidated below.
+		zerolog.Ctx(ctx).Warn().Err(err).Int("attempt", attempts).Msg("Load messages looks invalidated; re-checking before clearing cookies")
+		for i := 0; i < tokenInvalidatedRechecks && err != nil; i++ {
+			select {
+			case <-retryCtx.Done():
+				return
+			case <-time.After(time.Duration(i+1) * 10 * time.Second):
+			}
+			currentUser, initialTable, err = cli.LoadMessagesPage(ctx)
+		}
+		if err == nil {
+			m.loadMessagesDone.Store(true)
+			zerolog.Ctx(ctx).Info().Msg("Load messagespage recovered after re-check; session kept")
+		}
 	}
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to load messages page")
