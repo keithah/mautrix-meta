@@ -1,0 +1,295 @@
+package fbfeed
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
+)
+
+// Transport is the GraphQL call surface the feed fetcher needs. The real
+// implementation is messagix's HTTP client (MakeGraphQLRequestWithDoc);
+// tests substitute a fake.
+type Transport interface {
+	FetchGraphQL(ctx context.Context, doc graphql.GraphQLDoc, name string, variables map[string]any) ([]byte, error)
+}
+
+// DocOverrides maps GraphQL query names to replacement doc_ids (config
+// feed.doc_ids, "Name=doc_id,..."). Empty means built-in defaults.
+type DocOverrides map[string]string
+
+// ParseDocOverrides parses "Name=doc_id,Name=doc_id" (whitespace tolerant).
+func ParseDocOverrides(s string) DocOverrides {
+	out := DocOverrides{}
+	for _, part := range strings.Split(s, ",") {
+		name, id, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && strings.TrimSpace(id) != "" {
+			out[strings.TrimSpace(name)] = strings.TrimSpace(id)
+		}
+	}
+	return out
+}
+
+func (o DocOverrides) doc(name string) (graphql.GraphQLDoc, error) {
+	d, ok := graphql.GraphQLDocs[name]
+	if !ok {
+		return d, fmt.Errorf("graphql doc %s not registered", name)
+	}
+	if o != nil {
+		if id := o[name]; id != "" {
+			d.DocID = id
+		}
+	}
+	return d, nil
+}
+
+// Query names (keys into graphql.GraphQLDocs).
+const (
+	QueryGroupFeed    = "GroupsCometFeedRegularStoriesPaginationQuery"
+	QueryHomeFeed     = "CometNewsFeedPaginationQuery"
+	QueryComments     = "CommentListComponentsRootQuery"
+	QueryCommentsPage = "CommentsListComponentsPaginationQuery"
+	QueryReplies      = "Depth1CommentsListPaginationQuery"
+	QueryJoinedGroups = "GroupsLeftRailYourGroupsPaginatedQuery"
+)
+
+// Fetcher performs feed GraphQL calls and parses the responses.
+type Fetcher struct {
+	Transport Transport
+	Docs      DocOverrides
+}
+
+func (f *Fetcher) call(ctx context.Context, name string, vars map[string]any) ([]byte, error) {
+	doc, err := f.Docs.doc(name)
+	if err != nil {
+		return nil, err
+	}
+	return f.Transport.FetchGraphQL(ctx, doc, name, vars)
+}
+
+// FetchGroupPage fetches one chronological group-wall page
+// (ads hard-filtered).
+func (f *Fetcher) FetchGroupPage(ctx context.Context, groupID, cursor string, count int) ([]Post, PageInfo, error) {
+	if count <= 0 {
+		count = 3
+	}
+	vars := groupFeedVars(groupID, cursor, count)
+	body, err := f.call(ctx, QueryGroupFeed, vars)
+	if err != nil {
+		return nil, PageInfo{}, fmt.Errorf("group feed fetch: %w", err)
+	}
+	return parseFeedBody(body)
+}
+
+// FetchHomePage fetches one chronological home-feed page
+// (NEWSFEED + MOST_RECENT; the ranked TOP_STORIES variant is never used).
+func (f *Fetcher) FetchHomePage(ctx context.Context, cursor string, count int) ([]Post, PageInfo, error) {
+	if count <= 0 {
+		count = 5
+	}
+	vars := homeFeedVars(cursor, count)
+	body, err := f.call(ctx, QueryHomeFeed, vars)
+	if err != nil {
+		return nil, PageInfo{}, fmt.Errorf("home feed fetch: %w", err)
+	}
+	return parseFeedBody(body)
+}
+
+func parseFeedBody(body []byte) ([]Post, PageInfo, error) {
+	merged, err := MergeStreamLines(body)
+	if err != nil {
+		return nil, PageInfo{}, fmt.Errorf("merge feed stream: %w", err)
+	}
+	posts, pi, err := ParseGroupFeed(merged)
+	if err != nil {
+		// Keep raw + merged heads for diagnosis: envelope shape differs
+		// between probe and production transports when this fires.
+		rhead := body
+		if len(rhead) > 500 {
+			rhead = rhead[:500]
+		}
+		mhead := merged
+		if len(mhead) > 300 {
+			mhead = mhead[:300]
+		}
+		return nil, pi, fmt.Errorf("%w (raw: %s | merged: %s)", err, rhead, mhead)
+	}
+	return posts, pi, nil
+}
+
+// FetchComments fetches one page of top-level comments for a post
+// (replies flattened one level). loc is the feed location
+// ("GROUP_PERMALINK" for group posts).
+func (f *Fetcher) FetchComments(ctx context.Context, feedbackID, loc, cursor string) ([]Comment, PageInfo, error) {
+	name := QueryComments
+	if cursor != "" {
+		name = QueryCommentsPage
+	}
+	vars := commentsVars(feedbackID, loc, cursor)
+	body, err := f.call(ctx, name, vars)
+	if err != nil {
+		return nil, PageInfo{}, fmt.Errorf("comments fetch: %w", err)
+	}
+	merged, err := MergeStreamLines(body)
+	if err != nil {
+		return nil, PageInfo{}, fmt.Errorf("merge comments: %w", err)
+	}
+	return ParseComments(merged)
+}
+
+// FetchReplies fetches one page of depth-1 replies for a comment.
+func (f *Fetcher) FetchReplies(ctx context.Context, feedbackID, expansionToken, loc, cursor string) ([]Comment, PageInfo, error) {
+	vars := repliesVars(feedbackID, expansionToken, loc, cursor)
+	body, err := f.call(ctx, QueryReplies, vars)
+	if err != nil {
+		return nil, PageInfo{}, fmt.Errorf("replies fetch: %w", err)
+	}
+	merged, err := MergeStreamLines(body)
+	if err != nil {
+		return nil, PageInfo{}, fmt.Errorf("merge replies: %w", err)
+	}
+	return ParseReplies(merged)
+}
+
+// JoinedGroup is one group the login belongs to.
+type JoinedGroup struct {
+	ID   string
+	Name string
+	URL  string
+}
+
+// FetchJoinedGroups enumerates the login's joined groups, following
+// connection pagination (the first page alone can miss groups, e.g.
+// "Media Streaming" beyond the left-rail first 20).
+func (f *Fetcher) FetchJoinedGroups(ctx context.Context) ([]JoinedGroup, error) {
+	byID := map[string]JoinedGroup{}
+	cursor := ""
+	for page := 0; page < 50; page++ {
+		vars := joinedGroupsVars(cursor)
+		body, err := f.call(ctx, QueryJoinedGroups, vars)
+		if err != nil {
+			return nil, fmt.Errorf("joined groups fetch: %w", err)
+		}
+		groups, pi, err := ParseJoinedGroupsPage(body)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range groups {
+			if _, dup := byID[g.ID]; !dup {
+				byID[g.ID] = g
+			}
+		}
+		if !pi.HasNextPage || pi.EndCursor == "" || pi.EndCursor == cursor {
+			break
+		}
+		cursor = pi.EndCursor
+	}
+	out := make([]JoinedGroup, 0, len(byID))
+	for _, g := range byID {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// ParseJoinedGroups extracts {id,name} group nodes from a discovery
+// response (tolerant walk, same heuristics as the probe).
+func ParseJoinedGroups(body []byte) ([]JoinedGroup, error) {
+	groups, _, err := ParseJoinedGroupsPage(body)
+	return groups, err
+}
+
+// ParseJoinedGroupsPage additionally returns the connection page_info
+// (end_cursor/has_next_page) found anywhere in the payload.
+func ParseJoinedGroupsPage(body []byte) ([]JoinedGroup, PageInfo, error) {
+	var root any
+	if err := json.Unmarshal(body, &root); err != nil {
+		merged, mErr := MergeStreamLines(body)
+		if mErr != nil {
+			return nil, PageInfo{}, fmt.Errorf("unmarshal groups: %w", err)
+		}
+		if err := json.Unmarshal(merged, &root); err != nil {
+			return nil, PageInfo{}, fmt.Errorf("unmarshal merged groups: %w", err)
+		}
+	}
+	seen := map[string]JoinedGroup{}
+	var walk func(v any, key string)
+	walk = func(v any, key string) {
+		switch t := v.(type) {
+		case map[string]any:
+			if name, _ := t["name"].(string); name != "" {
+				id := firstStr(t, "id", "__id")
+				if id != "" && looksLikeGroup(key, t) {
+					if _, dup := seen[id]; !dup {
+						seen[id] = JoinedGroup{ID: id, Name: name, URL: firstStr(t, "url", "wwwURL")}
+					}
+				}
+			}
+			for k, child := range t {
+				walk(child, k)
+			}
+		case []any:
+			for _, child := range t {
+				walk(child, key)
+			}
+		}
+	}
+	walk(root, "")
+	// Page info: first page_info object with end_cursor in the payload.
+	var pi PageInfo
+	var findPI func(v any)
+	findPI = func(v any) {
+		switch t := v.(type) {
+		case map[string]any:
+			if ec, ok := t["end_cursor"].(string); ok && ec != "" {
+				if pi.EndCursor == "" {
+					pi.EndCursor = ec
+					pi.HasNextPage, _ = t["has_next_page"].(bool)
+				}
+				return
+			}
+			for _, child := range t {
+				findPI(child)
+			}
+		case []any:
+			for _, child := range t {
+				findPI(child)
+			}
+		}
+	}
+	findPI(root)
+	out := make([]JoinedGroup, 0, len(seen))
+	for _, g := range seen {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, pi, nil
+}
+
+func firstStr(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func looksLikeGroup(key string, node map[string]any) bool {
+	lk := strings.ToLower(key)
+	if strings.Contains(lk, "group") {
+		return true
+	}
+	for _, fld := range []string{"group_member_count", "group_privacy", "member_count", "group_visibility"} {
+		if _, ok := node[fld]; ok {
+			return true
+		}
+	}
+	if tn, _ := node["__typename"].(string); strings.Contains(tn, "Group") {
+		return true
+	}
+	return false
+}

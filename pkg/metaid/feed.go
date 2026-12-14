@@ -1,0 +1,82 @@
+package metaid
+
+import "maunium.net/go/mautrix/bridgev2/networkid"
+
+// Feed portal kinds. The portal ID is "feed/<kind>[/<sub>]" in the
+// connector's feed namespace (Receivers isolate logins).
+const (
+	FeedKindHome  = "home"
+	FeedKindGroup = "group"
+)
+
+// FeedPortalMetadata is stored on feed-mirror portals only.
+// Poll state is kept here (not in the connector's custom DB tables) so
+// bridgev2's portal metadata round-trip owns persistence; the poller
+// saves after each successful cycle.
+type FeedPortalMetadata struct {
+	// Kind is "home" or "group".
+	Kind string `json:"kind"`
+	// GroupID is the FB group id for kind=group portals ("" for home).
+	GroupID string `json:"group_id,omitempty"`
+	// GroupName is the room display name suffix for group portals.
+	GroupName string `json:"group_name,omitempty"`
+
+	// LastPostID is the newest bridged post id (watermark): on the next
+	// poll, delivery stops once a fetched page reaches a post older than
+	// this. Empty means nothing has been bridged yet.
+	LastPostID string `json:"last_post_id,omitempty"`
+	// LastPostTimeMS mirrors LastPostID as a timestamp so ordering
+	// comparisons survive id-format differences between platforms.
+	LastPostTimeMS int64 `json:"last_post_time_ms,omitempty"`
+	// NextCursor is the pagination cursor to continue a capped catch-up
+	// scan from ("" when the last scan completed).
+	NextCursor string `json:"next_cursor,omitempty"`
+	// CatchingUp records that the last scan stopped at the page cap with
+	// more available; the next poll resumes from NextCursor.
+	CatchingUp bool `json:"catching_up,omitempty"`
+
+	// LastError is the most recent poll failure (for the management room
+	// notice), cleared on success.
+	LastError string `json:"last_error,omitempty"`
+	// Disabled stops polling this portal (management command).
+	Disabled bool `json:"disabled,omitempty"`
+
+	// LastPolledMS is the last successful poll time (ms), used to
+	// stagger portals across the poll cycle instead of bursting all
+	// walls at once.
+	LastPolledMS int64 `json:"last_polled_ms,omitempty"`
+
+	// PlacementOverride is set by !fb feed inbox/space and wins over
+	// feed.group_inbox_ids: "inbox" puts the room in the main inbox
+	// (space-child of the personal-filtering space, unmuted);
+	// "space" keeps it out of the inbox (no space-child, muted by
+	// default). Empty = follow config.
+	PlacementOverride string `json:"placement_override,omitempty"`
+}
+
+// FeedPortalID builds the portal ID for a feed portal.
+func FeedPortalID(kind, sub string) networkid.PortalID {
+	if sub != "" {
+		return networkid.PortalID("feed/" + kind + "/" + sub)
+	}
+	return networkid.PortalID("feed/" + kind)
+}
+
+// IsFeedPortalID reports whether a portal ID is in the feed namespace.
+func IsFeedPortalID(id networkid.PortalID) bool {
+	s := string(id)
+	return s == "feed/home" || len(s) > len("feed/group/") && s[:len("feed/group/")] == "feed/group/"
+}
+
+// ParseFeedPortal extracts (kind, sub) from a feed portal ID.
+func ParseFeedPortal(id networkid.PortalID) (kind, sub string, ok bool) {
+	s := string(id)
+	if s == "feed/home" {
+		return FeedKindHome, "", true
+	}
+	const gp = "feed/group/"
+	if len(s) > len(gp) && s[:len(gp)] == gp {
+		return FeedKindGroup, s[len(gp):], true
+	}
+	return "", "", false
+}
