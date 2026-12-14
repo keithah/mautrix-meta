@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
 type MetaCookieName string
@@ -55,6 +56,52 @@ type Cookies struct {
 	lock     sync.RWMutex
 
 	igWWWClaim string
+
+	// userAgent is the browser identity these cookies were issued to
+	// (set at login). Requests must identify as this browser;
+	// see useragent.BrowserIdentity.
+	userAgent string
+}
+
+// SetUserAgent records the browser user agent the cookies were minted
+// under. Called at login so every later request (HTTP, GraphQL, DGW,
+// E2EE) presents one consistent fingerprint.
+func (c *Cookies) SetUserAgent(ua string) {
+	if c == nil {
+		return
+	}
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	c.userAgent = strings.TrimSpace(ua)
+}
+
+// GetUserAgent returns the stored login user agent ("" if none).
+func (c *Cookies) GetUserAgent() string {
+	if c == nil {
+		return ""
+	}
+	c.lock.RLock()
+	defer c.lock.RUnlock()
+	return c.userAgent
+}
+
+// Identity derives the full browser identity for this cookie jar.
+func (c *Cookies) Identity() useragent.BrowserIdentity {
+	return useragent.IdentityFromUserAgent(c.GetUserAgent())
+}
+
+// Snapshot returns a copy of the current cookie values for persistence.
+func (c *Cookies) Snapshot() map[MetaCookieName]string {
+	if c == nil {
+		return nil
+	}
+	c.lock.RLock()
+	defer c.lock.RUnlock()
+	out := make(map[MetaCookieName]string, len(c.values))
+	for k, v := range c.values {
+		out[k] = v
+	}
+	return out
 }
 
 func (c *Cookies) UpdateValues(newValues map[MetaCookieName]string) {
@@ -69,12 +116,44 @@ func (c *Cookies) UpdateValues(newValues map[MetaCookieName]string) {
 func (c *Cookies) MarshalJSON() ([]byte, error) {
 	c.lock.RLock()
 	defer c.lock.RUnlock()
-	return json.Marshal(c.values)
+	return json.Marshal(struct {
+		Values    map[MetaCookieName]string `json:"values,omitempty"`
+		UserAgent string                    `json:"user_agent,omitempty"`
+	}{Values: c.values, UserAgent: c.userAgent})
 }
 
 func (c *Cookies) UnmarshalJSON(data []byte) error {
 	c.lock.Lock()
 	defer c.lock.Unlock()
+	// Current format wraps values + user agent; a bare map is the
+	// legacy shape from before the identity was persisted. Detect the
+	// wrapper by its keys: a jar holding only a user agent has no
+	// "values" key, and unmarshalling that as a cookie map would invent
+	// a cookie named "user_agent".
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+	_, hasValues := probe["values"]
+	_, hasUserAgent := probe["user_agent"]
+	if hasValues || hasUserAgent {
+		var wrapped struct {
+			Values    map[MetaCookieName]string `json:"values,omitempty"`
+			UserAgent string                    `json:"user_agent,omitempty"`
+		}
+		if err := json.Unmarshal(data, &wrapped); err != nil {
+			return err
+		}
+		c.values = wrapped.Values
+		if c.values == nil {
+			// A jar that only recorded an identity still needs a map:
+			// Set would panic on a nil map.
+			c.values = map[MetaCookieName]string{}
+		}
+		c.userAgent = wrapped.UserAgent
+		return nil
+	}
+	c.userAgent = ""
 	return json.Unmarshal(data, &c.values)
 }
 

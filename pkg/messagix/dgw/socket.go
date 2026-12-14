@@ -39,6 +39,7 @@ import (
 
 type SocketOptions struct {
 	GetCookies     func() string
+	GetUserAgent   func() string
 	OnConnect      func(context.Context, *Socket, func(error)) error
 	Origin         string
 	WSURL          string
@@ -520,7 +521,13 @@ func (s *Socket) getConnHeaders() http.Header {
 	h := http.Header{}
 
 	h.Set("cookie", s.GetCookies())
-	h.Set("user-agent", useragent.UserAgent)
+	ua := useragent.UserAgent
+	if s.GetUserAgent != nil {
+		if v := s.GetUserAgent(); v != "" {
+			ua = v
+		}
+	}
+	h.Set("user-agent", ua)
 	h.Set("origin", s.Origin)
 	h.Set("sec-fetch-dest", "empty")
 	h.Set("sec-fetch-mode", "websocket")
