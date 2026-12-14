@@ -117,18 +117,22 @@ A stale `doc_id`, checkpointed session, or rate limit at runtime degrades to
 - **Top-level post = root message.** Comments fetched when the post is first
   delivered, delivered as threaded replies (`ThreadRoot` set, one level deep,
   flattened) so Beeper groups them under the post. Comment-less posts stay flat.
-- **Cursor-based polling.** Watermark = newest delivered post id plus a bounded
-  seen-ID window (FB group feed payloads are small; cap like X). Watermarks
-  advance only after successful queueing to a portal that has a room.
-- **Scroll backfill** in Beeper pages older posts via stored cursors
-  (`FetchMessages` routing, same as X).
+- **Cursor-based polling.** Watermark = newest delivered post id plus its
+  timestamp; the watermark only ever moves forward and advances per delivered
+  item, so a blocked or crashed batch resumes instead of being skipped.
+- **Catch-up.** A scan capped at three pages records the resume cursor and the
+  watermark as it was when catch-up began, and resumes against that floor.
+- **No scroll backfill yet.** Rooms mirror posts from creation; `CanBackfill` is
+  false because there is no `FetchMessages` routing behind a feed portal
+  (planned, not implemented in this change).
 - **Media re-hosted** to `mxc://` at conversion time (CDN URLs expire); upload
   failure falls back to thumbnail + permalink, never drops the post.
 - **Last line:** `(profile) (link)` linked anchors in `FormattedBody`; plain
   `Body` keeps full URLs. Reposts/shares point at the effective original author.
-- **Filters** as room variables in portal metadata (management-room commands):
-  blocked authors, keywords, `only_followed` where the source exposes it.
-  Already-delivered posts are not retroactively removed.
+- **Filters (not implemented yet).** Blocked authors, keywords and
+  `only_followed` are planned as room variables in portal metadata; this change
+  ships none of them. Already-delivered posts would not be retroactively
+  removed.
 
 ## Room mechanics (carried over from the X feed fixes)
 

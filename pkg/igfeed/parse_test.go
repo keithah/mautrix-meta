@@ -282,18 +282,23 @@ func TestCarouselKeepsEveryChildMedia(t *testing.T) {
 		t.Fatalf("posts=%d next=%q more=%v", len(posts), next, more)
 	}
 	got := posts[0].MediaURLs
-	// One best rendition per child, plus the video's own rendition.
-	if len(got) != 4 {
-		t.Fatalf("media urls = %d (%+v), want 4", len(got), got)
+	// One best rendition per image child, plus the video child's video.
+	// The video child's poster is a rendition of the same video, not a
+	// separate photo, so it is not sent twice.
+	if len(got) != 3 {
+		t.Fatalf("media urls = %d (%+v), want 3", len(got), got)
 	}
 	urls := map[string]bool{}
 	for _, m := range got {
 		urls[m.URL] = true
 	}
-	for _, want := range []string{"https://cdn.example/a1.jpg", "https://cdn.example/b1.jpg", "https://cdn.example/c-poster.jpg", "https://cdn.example/c.mp4"} {
+	for _, want := range []string{"https://cdn.example/a1.jpg", "https://cdn.example/b1.jpg", "https://cdn.example/c.mp4"} {
 		if !urls[want] {
 			t.Errorf("missing media %s in %+v", want, got)
 		}
+	}
+	if urls["https://cdn.example/c-poster.jpg"] {
+		t.Error("video child's poster should not be delivered beside its video")
 	}
 	if len(posts[0].CarouselIDs) != 3 {
 		t.Errorf("carousel ids = %v, want 3", posts[0].CarouselIDs)

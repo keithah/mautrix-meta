@@ -1,6 +1,9 @@
 package useragent
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestIdentityFromUserAgent(t *testing.T) {
 	const (
@@ -91,5 +94,22 @@ func TestIOSUserAgentIsNotMacOS(t *testing.T) {
 	}
 	if id.SecCHMobile != "" || id.SecCHPlatform != "" {
 		t.Fatalf("hints must be empty, got mobile=%q platform=%q", id.SecCHMobile, id.SecCHPlatform)
+	}
+}
+
+func TestEdgeDoesNotClaimChromeBrand(t *testing.T) {
+	const edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36 Edg/151.0.0.0"
+	id := IdentityFromUserAgent(edge)
+	if !id.SendClientHints {
+		t.Fatal("Edge is Chromium and should send client hints")
+	}
+	if strings.Contains(id.SecCHUserAgent, "Google Chrome") || strings.Contains(id.SecCHFullVersionList, "Google Chrome") {
+		t.Fatalf("Edge must not advertise Google Chrome: %s", id.SecCHUserAgent)
+	}
+	if !strings.Contains(id.SecCHUserAgent, "Microsoft Edge") {
+		t.Fatalf("SecCHUserAgent = %s, want Microsoft Edge", id.SecCHUserAgent)
+	}
+	if id.OSName != "Windows" {
+		t.Fatalf("OSName = %q", id.OSName)
 	}
 }

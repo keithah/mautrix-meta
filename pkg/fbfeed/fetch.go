@@ -251,8 +251,15 @@ func ParseJoinedGroupsPage(body []byte) ([]JoinedGroup, PageInfo, error) {
 				}
 				return
 			}
-			for _, child := range t {
-				findPI(child)
+			// Sorted so the cursor picked from a payload with several
+			// page_info objects does not change between runs.
+			keys := make([]string, 0, len(t))
+			for k := range t {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				findPI(t[k])
 			}
 		case []any:
 			for _, child := range t {

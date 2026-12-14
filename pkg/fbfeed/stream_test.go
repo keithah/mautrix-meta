@@ -161,3 +161,24 @@ func TestLiveNestedAttachmentDeduped(t *testing.T) {
 		t.Fatalf("want 1 post with 1 deduped media item, got %+v", posts)
 	}
 }
+
+// A group story whose destination is nested rather than top-level must still
+// be recognised as a group post, so it never lands in the Home room.
+func TestGroupStoryIdentifiedFromPermalink(t *testing.T) {
+	body := []byte(`{"data":{"node":{"group_feed":{"edges":[{"node":{
+		"post_id":"5550001","creation_time":1797198900,
+		"permalink_url":"https://www.facebook.com/groups/123456789/posts/5550001/",
+		"message":{"text":"group post with a nested destination"},
+		"actors":[{"__typename":"User","id":"42","name":"Someone"}]
+	}}]}}}}`)
+	posts, _, err := ParseGroupFeed(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d", len(posts))
+	}
+	if posts[0].GroupID == "" {
+		t.Fatal("group post has no GroupID: it would be delivered into the Home room")
+	}
+}

@@ -113,9 +113,19 @@ func IdentityFromUserAgent(ua string) BrowserIdentity {
 	if fm := chromeFullVersionRe.FindStringSubmatch(ua); fm != nil {
 		full = fm[1]
 	}
+	// The brand in the hints has to match the UA: an Edge or Opera agent
+	// advertising "Google Chrome" is the same kind of contradiction as a
+	// wrong user agent.
+	brand := "Google Chrome"
+	switch {
+	case strings.Contains(ua, "Edg/"):
+		brand = "Microsoft Edge"
+	case strings.Contains(ua, "OPR/") || strings.Contains(ua, "Opera"):
+		brand = "Opera"
+	}
 	id.SendClientHints = true
-	id.SecCHUserAgent = fmt.Sprintf(`"Not-A.Brand";v="99", "Google Chrome";v="%s", "Chromium";v="%s"`, version, version)
-	id.SecCHFullVersionList = fmt.Sprintf(`"Not-A.Brand";v="99.0.0.0", "Google Chrome";v="%s", "Chromium";v="%s"`, full, full)
+	id.SecCHUserAgent = fmt.Sprintf(`"Not-A.Brand";v="99", "%s";v="%s", "Chromium";v="%s"`, brand, version, version)
+	id.SecCHFullVersionList = fmt.Sprintf(`"Not-A.Brand";v="99.0.0.0", "%s";v="%s", "Chromium";v="%s"`, brand, full, full)
 	id.SecCHPlatform = fmt.Sprintf("%q", platformFromUserAgent(ua))
 	id.SecCHPlatformVersion = `""`
 	id.SecCHMobile = "?0"

@@ -78,6 +78,10 @@ func pathStrings(path []json.RawMessage) ([]string, error) {
 // created (streamed edges arrive with no seed elements).
 // Leaf assignment deep-merges maps instead of replacing: a @defer chunk
 // (e.g. page_info at node.group_feed) must not wipe earlier $stream edges.
+// maxStreamIndex bounds a streamed #idx path, so a malformed payload
+// cannot make the merger allocate an enormous slice.
+const maxStreamIndex = 10000
+
 func setAt(doc any, path []string, val any) any {
 	if len(path) == 0 {
 		if existing, ok := doc.(map[string]any); ok {
@@ -94,6 +98,10 @@ func setAt(doc any, path []string, val any) any {
 	if len(head) > 0 && head[0] == '#' {
 		idx := 0
 		fmt.Sscanf(head[1:], "%d", &idx)
+		if idx < 0 || idx > maxStreamIndex {
+			// A malformed path must not panic or allocate a huge slice.
+			return doc
+		}
 		arr, _ := doc.([]any)
 		if arr == nil {
 			arr = []any{}

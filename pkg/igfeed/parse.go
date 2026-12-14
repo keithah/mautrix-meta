@@ -173,6 +173,9 @@ func mapItem(m *responses.Items) Post {
 		// mirroring only the first item loses the rest of the album.
 		cp := mapItem(child)
 		for _, m := range cp.MediaURLs {
+			if len(child.VideoVersions) > 0 && m.Kind == "image" {
+				continue // poster of this child's video, not a separate photo
+			}
 			p.MediaURLs = appendUniqueMedia(p.MediaURLs, m)
 		}
 	}
