@@ -1,0 +1,135 @@
+{
+  "feed_items": [
+    {
+      "media_or_ad": {
+        "pk": 111,
+        "id": "111_222",
+        "code": "ExampleCode12",
+        "media_type": 1,
+        "product_type": "feed",
+        "taken_at": 1700000300,
+        "like_count": 12,
+        "comment_count": 3,
+        "caption": {
+          "text": "hello world",
+          "created_at": 1700000300
+        },
+        "user": {
+          "pk": 222,
+          "username": "alice",
+          "full_name": "Alice Example"
+        },
+        "image_versions2": {
+          "candidates": [
+            {
+              "url": "https://example.invalid/111.bin",
+              "width": 320,
+              "height": 320
+            },
+            {
+              "url": "https://example.invalid/112.bin",
+              "width": 1080,
+              "height": 1080
+            }
+          ]
+        }
+      }
+    },
+    {
+      "ad": {
+        "pk": 999
+      }
+    },
+    {
+      "suggested_users": []
+    },
+    {
+      "media_or_ad": {
+        "pk": 112,
+        "id": "112_333",
+        "code": "ExampleCode13",
+        "media_type": 2,
+        "product_type": "clips",
+        "taken_at": 1700000200,
+        "like_count": 5,
+        "comment_count": 0,
+        "caption": {
+          "text": "example text 251"
+        },
+        "user": {
+          "pk": 333,
+          "username": "example_user_31",
+          "full_name": "Example Person 899"
+        },
+        "image_versions2": {
+          "candidates": [
+            {
+              "url": "https://example.invalid/113.bin",
+              "width": 640,
+              "height": 1136
+            }
+          ]
+        },
+        "video_versions": [
+          {
+            "url": "https://example.invalid/114.bin",
+            "width": 720,
+            "height": 1280,
+            "type": 101
+          }
+        ]
+      }
+    },
+    {
+      "media_or_ad": {
+        "pk": 113,
+        "id": "113_444",
+        "code": "ExampleCode14",
+        "media_type": 8,
+        "product_type": "feed",
+        "taken_at": 1700000100,
+        "like_count": 7,
+        "comment_count": 1,
+        "caption": {
+          "text": "example text 252"
+        },
+        "user": {
+          "pk": 444,
+          "username": "example_user_32",
+          "full_name": "Example Person 900"
+        },
+        "carousel_media": [
+          {
+            "pk": 114,
+            "media_type": 1,
+            "image_versions2": {
+              "candidates": [
+                {
+                  "url": "https://example.invalid/115.bin",
+                  "width": 1080,
+                  "height": 1080
+                }
+              ]
+            }
+          },
+          {
+            "pk": 115,
+            "media_type": 1,
+            "image_versions2": {
+              "candidates": [
+                {
+                  "url": "https://example.invalid/116.bin",
+                  "width": 1080,
+                  "height": 1080
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "next_max_id": "CURSOR_NEXT",
+  "more_available": true,
+  "status": "ok"
+}
