@@ -176,6 +176,11 @@ func (f *Fetcher) FetchStories(ctx context.Context, buckets, maxBuckets int) ([]
 			posts = append(posts, post)
 		}
 	}
+	if len(tray) > 0 && failed >= len(tray) {
+		// Every bucket failed (e.g. rotated viewer doc_id): surface
+		// it instead of reading as an empty tray.
+		return posts, failed, fmt.Errorf("stories: all %d buckets failed to fetch", len(tray))
+	}
 	return posts, failed, nil
 }
 

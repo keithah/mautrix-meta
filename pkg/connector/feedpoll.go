@@ -32,8 +32,9 @@ func fbPostMessageID(portalID networkid.PortalID, postID string) networkid.Messa
 	return networkid.MessageID(string(portalID) + "/" + postID)
 }
 
-// fbCommentMessageID similarly scopes comments under their post's message id.
-func fbCommentMessageID(portalID networkid.PortalID, postMsgID networkid.MessageID, commentID string) networkid.MessageID {
+// fbCommentMessageID scopes comments under their post's message id
+// (the post id is already portal-scoped where needed).
+func fbCommentMessageID(postMsgID networkid.MessageID, commentID string) networkid.MessageID {
 	return networkid.MessageID(string(postMsgID) + "#" + commentID)
 }
 
@@ -365,9 +366,15 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 		// must also land before a space-only room is re-archived.
 		confirmed = m.waitForFBDelivery(context.WithoutCancel(ctx), portal, msgID, len(converted.Parts))
 		if meta.Kind == metaid.FeedKindGroup {
+			// One shared deadline for all comment parts: waiting per
+			// part could block the poll for minutes on a dead send.
+			waitCtx, waitCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			for _, cid := range commentMsgIDs {
-				m.waitForFBDelivery(context.WithoutCancel(ctx), portal, cid, 1)
+				if !m.waitForFBDelivery(waitCtx, portal, cid, 1) {
+					break
+				}
 			}
+			waitCancel()
 			m.assertFeedGroupPlacementNow(context.WithoutCancel(ctx), portal, meta)
 		}
 	}()
@@ -377,19 +384,26 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 	if meta.Kind == metaid.FeedKindHome || meta.Kind == metaid.FeedKindForYou {
 		loc = "NEWSFEED_PERMALINK"
 	}
-	commentsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	comments, _, err := fetcher.FetchComments(commentsCtx, post.FeedbackID, loc, "")
-	if err != nil {
-		// A transient comment failure must not cost the post its thread
-		// for ever: the post is delivered now and the watermark moves
-		// past it, so this is the only attempt.
+	comments, _, err := func() ([]fbfeed.Comment, fbfeed.PageInfo, error) {
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		cs, pi, e := fetcher.FetchComments(cctx, post.FeedbackID, loc, "")
+		if e == nil {
+			return cs, pi, nil
+		}
+		// One retry with a FRESH timeout (the first attempt may have
+		// burned the full budget): a transient failure must not cost
+		// the post its thread for ever, since the watermark moves
+		// past it after this delivery.
 		select {
 		case <-ctx.Done():
+			return cs, pi, e
 		case <-time.After(2 * time.Second):
 		}
-		comments, _, err = fetcher.FetchComments(commentsCtx, post.FeedbackID, loc, "")
-	}
-	cancel()
+		cctx2, cancel2 := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel2()
+		return fetcher.FetchComments(cctx2, post.FeedbackID, loc, "")
+	}()
 	if err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("post_id", post.PostID).Msg("Failed to fetch comments for feed post")
 		return confirmed, nil
@@ -410,7 +424,7 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 	// flattened under the post root like the fetched depth-1 ones so a
 	// reply preview is never silently dropped.
 	deliverReply := func(r fbfeed.Comment) {
-		rid := fbCommentMessageID(portal.ID, msgID, r.ID)
+		rid := fbCommentMessageID(msgID, r.ID)
 		replyConverted := m.convertFBFeedComment(r)
 		root := msgID
 		replyConverted.ThreadRoot = &root
@@ -428,7 +442,7 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 		})
 	}
 	for _, c := range tops {
-		cid := fbCommentMessageID(portal.ID, msgID, c.ID)
+		cid := fbCommentMessageID(msgID, c.ID)
 		converted := m.convertFBFeedComment(c)
 		root := msgID
 		converted.ThreadRoot = &root
@@ -534,13 +548,36 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Msg("FB feed poll collected")
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
-		// A resume cursor the server rejects must be dropped or the
-		// poll never sees the head again; a transient network/GraphQL
-		// failure must NOT discard the backlog. Heuristic: cursor and
-		// variable-value rejections name the cursor/value problem.
+		// Deliver whatever the partial page collected (watermark
+		// advances per confirmed post), then keep catch-up state on
+		// transient errors so the scan resumes; only a cursor the
+		// server rejects is dropped, or the poll never sees the head.
+		if len(res.Collected) > 0 {
+			_, _, _, derr := feedcore.DeliverAll(res.Collected, func(it feedcore.Item) error {
+				post, ok := postsByKey[it.Key]
+				if !ok {
+					return fmt.Errorf("post %s missing from fetched pages", it.Key)
+				}
+				confirmed, err := m.deliverFBPost(ctx, portal, fetcher, meta, post)
+				if err != nil {
+					return err
+				}
+				if !confirmed {
+					return fmt.Errorf("post %s queued but delivery unconfirmed", it.Key)
+				}
+				if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
+					meta.LastPostID = it.Key
+					meta.LastPostTimeMS = ms
+				}
+				return portal.Save(ctx)
+			})
+			if derr != nil {
+				m.UserLogin.Log.Warn().Err(derr).Msg("FB feed partial-page delivery failed (watermark at last delivered item)")
+			}
+		}
 		errText := fmt.Sprintf("%v", res.Err)
 		if strings.Contains(errText, "invalid_cursor") || strings.Contains(errText, "noncoercible") ||
-			strings.Contains(errText, "missing_required_variable") || strings.Contains(errText, "cursor") {
+			strings.Contains(errText, "missing_required_variable") {
 			meta.CatchingUp = false
 			meta.NextCursor = ""
 			meta.CatchUpRounds = 0

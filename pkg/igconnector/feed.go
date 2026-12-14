@@ -306,8 +306,14 @@ func (ic *IGClient) primeFeedGhost(ctx context.Context, authorID int64, name, av
 	if err != nil || ghost == nil {
 		return
 	}
-	if name != "" && (ghost.Name != name || !ghost.NameSet) {
-		ghost.UpdateName(ctx, name)
+	if name != "" {
+		wrapped := ic.Main.Config.FormatDisplayname(DisplaynameParams{DisplayName: name, ID: authorID})
+		if wrapped == "" {
+			wrapped = name
+		}
+		if ghost.Name != wrapped || !ghost.NameSet {
+			ghost.UpdateName(ctx, wrapped)
+		}
 	}
 	if avatarURL != "" && ghost.AvatarMXC == "" {
 		ghost.UpdateAvatar(ctx, &bridgev2.Avatar{
@@ -350,8 +356,43 @@ func parseIGID(s string) int64 {
 	return n
 }
 
-// deliverIGPost queues one post (+ comments thread) into the portal.
-func (ic *IGClient) deliverIGPost(ctx context.Context, portal *bridgev2.Portal, post igfeed.Post) error {
+// waitForIGDelivery polls the message DB until the queued post's parts
+// have Matrix event ids (or timeout). Callers checkpoint watermark /
+// seen-window only on confirmation.
+func (ic *IGClient) waitForIGDelivery(ctx context.Context, portal *bridgev2.Portal, msgID networkid.MessageID, wantParts int) bool {
+	if wantParts <= 0 {
+		wantParts = 1
+	}
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		parts, err := ic.Main.Bridge.DB.Message.GetAllPartsByID(ctx, portal.Receiver, msgID)
+		if err == nil && len(parts) >= wantParts {
+			allSent := true
+			for _, part := range parts {
+				if part.MXID == "" {
+					allSent = false
+					break
+				}
+			}
+			if allSent {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// deliverIGPost queues one post (+ comments thread) into the portal
+// and reports whether the post's own parts landed. Stories pass
+// fetchComments=false (story items expose no comment surface here).
+func (ic *IGClient) deliverIGPost(ctx context.Context, portal *bridgev2.Portal, post igfeed.Post, fetchComments bool) (bool, error) {
 	ic.primeFeedGhost(ctx, parseIGID(post.AuthorID), post.AuthorName, post.AuthorAvatarURL)
 	portalKey := portal.PortalKey
 	msgID := igFeedMessageID(portal.ID, post.ID)
@@ -370,18 +411,22 @@ func (ic *IGClient) deliverIGPost(ctx context.Context, portal *bridgev2.Portal, 
 	}
 	res := ic.UserLogin.QueueRemoteEvent(evt)
 	if !res.Success {
-		return fmt.Errorf("queue post %s: %s", post.ID, res.Error)
+		return false, fmt.Errorf("queue post %s: %s", post.ID, res.Error)
+	}
+	confirmed := ic.waitForIGDelivery(ctx, portal, msgID, len(converted.Parts))
+	if !fetchComments {
+		return confirmed, nil
 	}
 	cli := ic.Client
 	if cli == nil || !cli.HasNativeSession() {
-		return nil
+		return confirmed, nil
 	}
 	commentsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	page, err := cli.FetchMediaCommentsPage(commentsCtx, post.ID, "", "")
 	cancel()
 	if err != nil {
 		ic.UserLogin.Log.Warn().Err(err).Str("media_id", post.ID).Msg("Failed to fetch IG comments for feed post")
-		return nil
+		return confirmed, nil
 	}
 	// Cap the fan-out: one poll page must not flood the portal channel
 	// (posts + comments + ghost creation per author). 15 top-level is the
@@ -436,7 +481,7 @@ func (ic *IGClient) deliverIGPost(ctx context.Context, portal *bridgev2.Portal, 
 			}
 		}
 	}
-	return nil
+	return confirmed, nil
 }
 
 // pollIGFeedPortal runs one poll cycle for the IG feed portal.
@@ -480,51 +525,61 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 	}
 	res := feedcore.Collect(fetch, startCursor, floorKey, wmTime, 3)
 	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", cli.HasNativeSession()).Msg("IG feed poll collected")
-	if res.Reason == feedcore.StopError {
-		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
-		// Restart from the head rather than retrying a cursor the
-		// server no longer accepts; delivered posts are deduped.
-		meta.CatchingUp = false
-		meta.NextCursor = ""
-		meta.CatchUpRounds = 0
-		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
-		_ = portal.Save(ctx)
-		return nil
-	}
-	meta.LastError = ""
-	if !res.Reason.Completed() {
-		// Persist where the scan resumes before any watermark write, so
-		// a restart mid-delivery cannot skip the pages in between.
-		meta.CatchingUp = true
-		meta.NextCursor = res.ResumeCursor
-		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
-	}
-	if err := portal.Save(ctx); err != nil {
-		return fmt.Errorf("save feed state: %w", err)
-	}
-	delivered := 0
-	_, _, _, derr := feedcore.DeliverAll(res.Collected, func(it feedcore.Item) error {
+	// Deliver one collected item, checkpointing only after the send
+	// is confirmed in the DB.
+	deliverOne := func(it feedcore.Item) error {
 		post, ok := postsByKey[it.Key]
 		if !ok {
 			return fmt.Errorf("post %s missing from fetched pages", it.Key)
 		}
-		if err := ic.deliverIGPost(ctx, portal, post); err != nil {
+		confirmed, err := ic.deliverIGPost(ctx, portal, post, true)
+		if err != nil {
 			return err
 		}
-		delivered++
-		// The watermark only ever moves forward: during catch-up the
-		// delivered items are older than posts already bridged.
+		if !confirmed {
+			return fmt.Errorf("post %s queued but delivery unconfirmed", it.Key)
+		}
 		if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
 			meta.LastPostID = it.Key
 			meta.LastPostTimeMS = ms
 		}
-		if err := portal.Save(ctx); err != nil {
-			return fmt.Errorf("save watermark after %s: %w", it.Key, err)
+		return portal.Save(ctx)
+	}
+	if res.Reason == feedcore.StopError {
+		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
+		// Deliver the partial page (checkpoints per confirmed post),
+		// then keep catch-up state on transient errors; only a
+		// rejected cursor is dropped (same rule as FB).
+		if len(res.Collected) > 0 {
+			if _, _, _, derr := feedcore.DeliverAll(res.Collected, deliverOne); derr != nil {
+				ic.UserLogin.Log.Warn().Err(derr).Msg("IG feed partial-page delivery failed (watermark at last delivered item)")
+			}
 		}
+		if strings.Contains(fmt.Sprintf("%v", res.Err), "invalid_cursor") {
+			meta.CatchingUp = false
+			meta.NextCursor = ""
+			meta.CatchUpRounds = 0
+			meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
+		}
+		_ = portal.Save(ctx)
 		return nil
-	})
+	}
+	meta.LastError = ""
+	meta.LastPolledMS = time.Now().UnixMilli()
+	advanceCursor := !res.Reason.Completed()
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save feed state: %w", err)
+	}
+	_, _, _, derr := feedcore.DeliverAll(res.Collected, deliverOne)
 	if derr != nil {
 		ic.UserLogin.Log.Warn().Err(derr).Msg("IG feed delivery partially failed (watermark at last delivered item; next poll resumes)")
+	}
+	// Advance the resume cursor only now that the batch delivered: a
+	// restart before this point resumes the same scan.
+	if derr == nil && advanceCursor {
+		meta.CatchingUp = true
+		meta.NextCursor = res.ResumeCursor
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
 	}
 	// Record catch-up state only after delivery, so a failed batch is
 	// retried instead of being marked complete and skipped.
@@ -609,7 +664,6 @@ func (ic *IGClient) pollIGForYouPortal(ctx context.Context, portal *bridgev2.Por
 		return nil
 	}
 	meta.LastError = ""
-	meta.LastPolledMS = time.Now().UnixMilli()
 	_, _, _, derr := feedcore.DeliverAll(res.Collected, func(it feedcore.Item) error {
 		if meta.HasSeenID(it.Key) {
 			return nil
@@ -618,8 +672,12 @@ func (ic *IGClient) pollIGForYouPortal(ctx context.Context, portal *bridgev2.Por
 		if !ok {
 			return fmt.Errorf("post %s missing from ranked page", it.Key)
 		}
-		if err := ic.deliverIGPost(ctx, portal, post); err != nil {
+		confirmed, err := ic.deliverIGPost(ctx, portal, post, true)
+		if err != nil {
 			return err
+		}
+		if !confirmed {
+			return fmt.Errorf("post %s queued but delivery unconfirmed", it.Key)
 		}
 		meta.RememberID(it.Key)
 		if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
@@ -633,6 +691,8 @@ func (ic *IGClient) pollIGForYouPortal(ctx context.Context, portal *bridgev2.Por
 	})
 	if derr != nil {
 		ic.UserLogin.Log.Warn().Err(derr).Msg("IG For You feed delivery partially failed")
+	} else {
+		meta.LastPolledMS = time.Now().UnixMilli()
 	}
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save For You feed state: %w", err)
@@ -668,6 +728,13 @@ func (ic *IGClient) startIGFeedPoller(ctx context.Context) {
 	ic.feedPollerCancel.Store(&cancel)
 	go func() {
 		defer cancel()
+		// Auto-create For You/Stories rooms (idempotent) so they
+		// exist without a manual command.
+		for _, kind := range []string{metaid.FeedKindForYou, metaid.FeedKindStories} {
+			if _, _, err := ic.ensureIGFeedPortal(runCtx, kind); err != nil {
+				ic.UserLogin.Log.Warn().Err(err).Str("kind", kind).Msg("auto-create IG feed room failed (manual command still works)")
+			}
+		}
 		// First poll immediately so a fresh deploy/room shows content
 		// without waiting a full interval.
 		ic.pollAllIGFeedPortals(runCtx)
@@ -921,8 +988,12 @@ func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Po
 		if meta.HasSeenID(post.ID) || !post.Deliverable() {
 			continue
 		}
-		if err := ic.deliverIGPost(ctx, portal, post); err != nil {
+		confirmed, err := ic.deliverIGPost(ctx, portal, post, false)
+		if err != nil {
 			meta.LastError = fmt.Sprintf("story delivery failed: %v", err)
+			continue
+		}
+		if !confirmed {
 			continue
 		}
 		meta.RememberID(post.ID)

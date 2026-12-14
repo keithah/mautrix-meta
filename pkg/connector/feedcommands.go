@@ -584,6 +584,13 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 			}
 		}
 		m.ensureConfiguredFeedGroups(runCtx)
+		// Auto-create the ranked/stories rooms so they exist without
+		// a manual command (idempotent portal lookup/create).
+		for _, kind := range []string{metaid.FeedKindForYou, metaid.FeedKindStories} {
+			if _, _, err := m.ensureFeedPortal(runCtx, kind, "", ""); err != nil {
+				m.UserLogin.Log.Warn().Err(err).Str("kind", kind).Msg("auto-create feed room failed (manual command still works)")
+			}
+		}
 		m.pollAllFeedPortals(runCtx)
 		interval := m.Main.Config.Feed.Interval()
 		ticker := time.NewTicker(interval)
@@ -593,6 +600,9 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
+				// Retry room creation for configured groups whose
+				// first attempt failed (transient Matrix errors).
+				m.ensureConfiguredFeedGroups(runCtx)
 				m.pollAllFeedPortals(runCtx)
 			}
 		}
