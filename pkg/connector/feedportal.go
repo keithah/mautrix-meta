@@ -225,7 +225,10 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 	if inInbox {
 		// Clear only the mute this bridge applied itself; a mute the user
 		// set is theirs to keep.
-		if meta.BridgeMuted || (up.MutedUntil.Equal(event.MutedForever) && up.MutedUntil.After(time.Now())) {
+		// Only the default mute this bridge applied is cleared here. A
+		// forever-mute with no BridgeMuted flag was set by the user, and
+		// the poll cycle has no business overriding it.
+		if meta.BridgeMuted {
 			up.MutedUntil = bridgev2.Unmuted
 			changed = true
 			if dp := m.UserLogin.User.DoublePuppet(ctx); dp != nil && portal.MXID != "" {

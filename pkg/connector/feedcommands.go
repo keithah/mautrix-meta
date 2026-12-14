@@ -347,7 +347,21 @@ func (m *MetaClient) setFeedGroupPlacement(ctx context.Context, portal *bridgev2
 	m.assertFeedGroupPlacementNow(ctx, portal, meta)
 	if inInbox {
 		// New posts un-archive over time, but moving a room into the
-		// inbox should take effect immediately.
+		// inbox should take effect immediately. An explicit request to
+		// put the room in the inbox also lifts a mute, whatever set it:
+		// a muted inbox room is not what was asked for.
+		if up, err := m.Main.Bridge.DB.UserPortal.Get(ctx, m.UserLogin.UserLogin, portal.PortalKey); err == nil && up != nil {
+			if up.MutedUntil.After(time.Now()) {
+				up.MutedUntil = bridgev2.Unmuted
+				if err := m.Main.Bridge.DB.UserPortal.Put(ctx, up); err != nil {
+					m.UserLogin.Log.Warn().Err(err).Msg("fill: failed to unmute feed room")
+				}
+			}
+		}
+		if dp := m.UserLogin.User.DoublePuppet(ctx); dp != nil && portal.MXID != "" {
+			_ = dp.MuteRoom(ctx, portal.MXID, bridgev2.Unmuted)
+		}
+		meta.BridgeMuted = false
 		m.unarchiveFeedGroup(ctx, portal)
 	}
 	return nil
