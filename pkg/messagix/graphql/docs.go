@@ -311,6 +311,16 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "CometModernHomeFeedQuery",
 	},
 	// Group discovery (to resolve a wall to probe / `feed group enable`).
+	// FB stories tray (rotates like the feed docs; override via
+	// feed.doc_ids). Seen values 27831542276468324, 28646477395024243.
+	"StoriesViewerBucketPrefetcherMultiBucketsQuery": {
+		DocID:        "9340191609394579",
+		FriendlyName: "StoriesViewerBucketPrefetcherMultiBucketsQuery",
+	},
+	"StoriesTrayRectangularRootQuery": {
+		DocID:        "28646477395024243",
+		FriendlyName: "StoriesTrayRectangularRootQuery",
+	},
 	"GroupsLeftRailYourGroupsPaginatedQuery": {
 		DocID:        "9658982227546884",
 		FriendlyName: "GroupsLeftRailYourGroupsPaginatedQuery",

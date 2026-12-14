@@ -54,6 +54,8 @@ const (
 	QueryCommentsPage = "CommentsListComponentsPaginationQuery"
 	QueryReplies      = "Depth1CommentsListPaginationQuery"
 	QueryJoinedGroups = "GroupsLeftRailYourGroupsPaginatedQuery"
+	QueryStoriesTray  = "StoriesTrayRectangularRootQuery"
+	QueryStoryViewer  = "StoriesViewerBucketPrefetcherMultiBucketsQuery"
 )
 
 // Fetcher performs feed GraphQL calls and parses the responses.
@@ -111,6 +113,70 @@ func (f *Fetcher) FetchHomePageOrder(ctx context.Context, cursor string, count i
 		return nil, PageInfo{}, fmt.Errorf("home feed fetch: %w", err)
 	}
 	return parseFeedBody(body)
+}
+
+// FetchStoriesTrayBuckets fetches the home stories tray and returns
+// its buckets (excluding the viewer's own ring). The tray carries
+// only story ids; full story nodes come from the viewer prefetcher.
+func (f *Fetcher) FetchStoriesTrayBuckets(ctx context.Context, buckets int) ([]StoryBucket, error) {
+	if buckets <= 0 {
+		buckets = 12
+	}
+	body, err := f.call(ctx, QueryStoriesTray, storiesTrayVars(buckets))
+	if err != nil {
+		return nil, fmt.Errorf("stories tray fetch: %w", err)
+	}
+	out, err := ParseStoriesTrayBuckets(body)
+	if err != nil {
+		return nil, fmt.Errorf("parse stories tray: %w", err)
+	}
+	return out, nil
+}
+
+// FetchStoryBucket fetches one bucket's full story nodes via the
+// viewer prefetcher and parses them into deliverable posts.
+func (f *Fetcher) FetchStoryBucket(ctx context.Context, bucket StoryBucket) ([]Post, error) {
+	body, err := f.call(ctx, QueryStoryViewer, storyViewerVars(bucket.BucketID))
+	if err != nil {
+		return nil, fmt.Errorf("story bucket %s fetch: %w", bucket.BucketID, err)
+	}
+	posts, err := ParseStoryViewerBucket(body, bucket)
+	if err != nil {
+		return nil, fmt.Errorf("parse story bucket %s: %w", bucket.BucketID, err)
+	}
+	return posts, nil
+}
+
+// FetchStories fetches the tray and then each bucket's stories, in
+// tray order, deduplicated by post id. Buckets are capped to keep one
+// poll cycle bounded; a failed bucket is skipped (logged by caller
+// via the returned partial results).
+func (f *Fetcher) FetchStories(ctx context.Context, buckets, maxBuckets int) ([]Post, int, error) {
+	tray, err := f.FetchStoriesTrayBuckets(ctx, buckets)
+	if err != nil {
+		return nil, 0, err
+	}
+	if maxBuckets > 0 && len(tray) > maxBuckets {
+		tray = tray[:maxBuckets]
+	}
+	posts := make([]Post, 0)
+	seen := map[string]bool{}
+	failed := 0
+	for _, bucket := range tray {
+		bucketPosts, err := f.FetchStoryBucket(ctx, bucket)
+		if err != nil {
+			failed++
+			continue
+		}
+		for _, post := range bucketPosts {
+			if seen[post.PostID] {
+				continue
+			}
+			seen[post.PostID] = true
+			posts = append(posts, post)
+		}
+	}
+	return posts, failed, nil
 }
 
 func parseFeedBody(body []byte) ([]Post, PageInfo, error) {

@@ -61,6 +61,8 @@ func feedName(meta *metaid.FeedPortalMetadata) string {
 		return "FB Group " + meta.GroupID
 	case metaid.FeedKindForYou:
 		return "fb - for you"
+	case metaid.FeedKindStories:
+		return "fb - stories"
 	default:
 		return "fb - followers recent"
 	}
@@ -72,6 +74,8 @@ func feedTopic(meta *metaid.FeedPortalMetadata) string {
 		return "Chronological Facebook group wall (no ads). Read-only feed room."
 	case metaid.FeedKindForYou:
 		return "Ranked Facebook For You feed (no ads). Read-only feed room."
+	case metaid.FeedKindStories:
+		return "Facebook stories from people you follow (ranked tray, no ads). Read-only feed room."
 	default:
 		return "Chronological Facebook followers recent feed (most recent, no ads). Read-only feed room."
 	}
@@ -198,6 +202,18 @@ func (m *MetaClient) unarchiveFeedGroup(ctx context.Context, portal *bridgev2.Po
 	if err := dp.MarkUnread(ctx, portal.MXID, true); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.PortalKey.ID)).Msg("fill: failed to unarchive feed group room")
 	}
+}
+
+// assertFeedGroupPlacementAfterPoll re-archives a space-only group room
+// once a poll cycle has finished delivering. The per-post assert in
+// deliverFBPost fires when the post lands, but comment parts queued
+// during the same delivery can land afterwards and un-archive the room
+// again; this final assert closes that window.
+func (m *MetaClient) assertFeedGroupPlacementAfterPoll(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) {
+	if meta == nil || meta.Kind != metaid.FeedKindGroup {
+		return
+	}
+	m.assertFeedGroupPlacementNow(ctx, portal, meta)
 }
 
 // assertFeedGroupPlacement re-asserts per-group placement on every

@@ -164,3 +164,41 @@ func joinedGroupsVars(cursor string) map[string]any {
 	}
 	return map[string]any{"count": 20, "cursor": cur, "scale": 1}
 }
+
+// storiesTrayVars builds the StoriesTrayRectangularRootQuery variables
+// (captured from browser traffic; __relay_internal__ providers are
+// mandatory or the server rejects the request).
+func storiesTrayVars(buckets int) map[string]any {
+	return map[string]any{
+		"blur":              10,
+		"bucketsToFetch":    buckets,
+		"isFbNotesIncluded": false,
+		"scale":             1,
+		"__relay_internal__pv__StoriesTrayTileCoverImageWidthrelayprovider":                  110,
+		"__relay_internal__pv__StoriesTrayTileCoverImageHeightrelayprovider":                 160,
+		"__relay_internal__pv__StoriesShouldIncludeFbNotesrelayprovider":                     false,
+		"__relay_internal__pv__StoriesTrayTileShouldSkipPrefetchImageURIrelayprovider":       false,
+		"__relay_internal__pv__StoriesTrayProfessionalInset3DEnabledrelayprovider":           true,
+		"__relay_internal__pv__StoriesShouldEnableVideoAutoplayrelayprovider":                true,
+		"__relay_internal__pv__StoriesShouldEnablePhotosensitiveContentWarningrelayprovider": false,
+	}
+}
+
+// storyViewerVars builds the StoriesViewerBucketPrefetcher variables
+// for one bucket (captured from browser traffic).
+func storyViewerVars(bucketID string) map[string]any {
+	return map[string]any{
+		"bucketIDs":                       []string{bucketID},
+		"scale":                           2,
+		"blur":                            10,
+		"shouldEnableArmadilloStoryReply": true,
+		"shouldEnableLiveInStories":       true,
+		"feedbackSource":                  65,
+		"useDefaultActor":                 false,
+		"feedLocation":                    "COMET_MEDIA_VIEWER",
+		"focusCommentID":                  nil,
+		"shouldDeferLoad":                 false,
+		"isStoriesArchive":                false,
+		"__relay_internal__pv__IsWorkUserrelayprovider": false,
+	}
+}

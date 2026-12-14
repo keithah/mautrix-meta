@@ -61,6 +61,9 @@ type PageInfo struct {
 // media.videoDeliveryResponseFragment...progressive_urls[].progressive_url
 // (older: media.video.playable_url) with preferred_thumbnail poster.
 type fbAttachment struct {
+	// Bare media (stories viewer shape): attachments are {media} with
+	// no styles wrapper. collectAttachmentMedia falls back to Media.
+	Media  fbMedia `json:"media"`
 	Styles struct {
 		Attachment struct {
 			Media        fbMedia `json:"media"`
@@ -75,10 +78,20 @@ type fbAttachment struct {
 }
 
 type fbMedia struct {
-	Typename   string `json:"__typename"`
-	URL        string `json:"url"`
-	Width      int    `json:"width"`
-	Height     int    `json:"height"`
+	Typename  string `json:"__typename"`
+	URL       string `json:"url"`
+	Permalink string `json:"permalink_url"`
+	Message   struct {
+		Text string `json:"text"`
+	} `json:"message"`
+	Title struct {
+		Text string `json:"text"`
+	} `json:"title"`
+	PreviewImage struct {
+		URI string `json:"uri"`
+	} `json:"previewImage"`
+	Width      int `json:"width"`
+	Height     int `json:"height"`
 	PhotoImage *struct {
 		URI    string `json:"uri"`
 		Width  int    `json:"width"`
@@ -315,58 +328,7 @@ func parseStoryNode(raw json.RawMessage) (Post, bool) {
 		p.AuthorAvatarURL = n.Actors[0].ProfilePicture.URI
 	}
 	seenMedia := map[string]bool{}
-	addAtt := func(att fbAttachment) {
-		md := att.Styles.Attachment.Media
-		var item MediaItem
-		switch {
-		case md.Typename == "Video" || md.VideoDeliveryResponseFragment.Result.ProgressiveURLs != nil || md.Video.PlayableURL != "":
-			item.Kind = "video"
-			if len(md.VideoDeliveryResponseFragment.Result.ProgressiveURLs) > 0 {
-				item.URL = md.VideoDeliveryResponseFragment.Result.ProgressiveURLs[0].ProgressiveURL
-			}
-			if item.URL == "" {
-				item.URL = md.Video.PlayableURL
-			}
-			item.Width, item.Height = md.Width, md.Height
-			item.ThumbnailURL = md.PreferredThumbnail.Image.URI
-			if md.PlayableDurationInMS > 0 {
-				item.DurationMS = md.PlayableDurationInMS
-			} else if md.LengthInSecond > 0 {
-				item.DurationMS = int64(md.LengthInSecond * 1000)
-			}
-		case md.PhotoImage != nil && md.PhotoImage.URI != "":
-			item.Kind = "image"
-			item.URL = md.PhotoImage.URI
-			item.Width, item.Height = md.PhotoImage.Width, md.PhotoImage.Height
-		case md.Photo.Image.URI != "":
-			item.Kind = "image"
-			item.URL = md.Photo.Image.URI
-			item.Width, item.Height = md.Photo.Image.Width, md.Photo.Image.Height
-		case md.ViewerImage.URI != "" || md.Image.URI != "":
-			// Live single-photo / album-node media: prefer the
-			// full-size viewer_image rendition, fall back to image.
-			item.Kind = "image"
-			if md.ViewerImage.URI != "" {
-				item.URL = md.ViewerImage.URI
-				item.Width, item.Height = md.ViewerImage.Width, md.ViewerImage.Height
-			} else {
-				item.URL = md.Image.URI
-				item.Width, item.Height = md.Image.Width, md.Image.Height
-			}
-		default:
-			return
-		}
-		if item.URL == "" || seenMedia[item.URL] {
-			return
-		}
-		seenMedia[item.URL] = true
-		p.MediaItems = append(p.MediaItems, item)
-		if item.Kind == "video" {
-			p.VideoURLs = append(p.VideoURLs, item.URL)
-		} else {
-			p.ImageURLs = append(p.ImageURLs, item.URL)
-		}
-	}
+	addAtt := func(att fbAttachment) { collectAttachmentMedia(att, &p, seenMedia) }
 	for _, att := range n.Attachments {
 		addAtt(att)
 	}
@@ -449,4 +411,63 @@ func IsMonotonicChronological(posts []Post) bool {
 		prev = p.CreationTime
 	}
 	return true
+}
+
+func collectAttachmentMedia(att fbAttachment, p *Post, seenMedia map[string]bool) {
+	md := att.Styles.Attachment.Media
+	if md.Typename == "" && md.URL == "" && len(md.VideoDeliveryResponseFragment.Result.ProgressiveURLs) == 0 && md.PhotoImage == nil && md.Image.URI == "" && md.ViewerImage.URI == "" && md.Photo.Image.URI == "" && md.Permalink == "" {
+		md = att.Media // bare-media story attachment shape
+	}
+	var item MediaItem
+	switch {
+	case md.Typename == "Video" || md.VideoDeliveryResponseFragment.Result.ProgressiveURLs != nil || md.Video.PlayableURL != "":
+		item.Kind = "video"
+		if len(md.VideoDeliveryResponseFragment.Result.ProgressiveURLs) > 0 {
+			item.URL = md.VideoDeliveryResponseFragment.Result.ProgressiveURLs[0].ProgressiveURL
+		}
+		if item.URL == "" {
+			item.URL = md.Video.PlayableURL
+		}
+		item.Width, item.Height = md.Width, md.Height
+		item.ThumbnailURL = md.PreferredThumbnail.Image.URI
+		if item.ThumbnailURL == "" {
+			item.ThumbnailURL = md.PreviewImage.URI
+		}
+		if md.PlayableDurationInMS > 0 {
+			item.DurationMS = md.PlayableDurationInMS
+		} else if md.LengthInSecond > 0 {
+			item.DurationMS = int64(md.LengthInSecond * 1000)
+		}
+	case md.PhotoImage != nil && md.PhotoImage.URI != "":
+		item.Kind = "image"
+		item.URL = md.PhotoImage.URI
+		item.Width, item.Height = md.PhotoImage.Width, md.PhotoImage.Height
+	case md.Photo.Image.URI != "":
+		item.Kind = "image"
+		item.URL = md.Photo.Image.URI
+		item.Width, item.Height = md.Photo.Image.Width, md.Photo.Image.Height
+	case md.ViewerImage.URI != "" || md.Image.URI != "":
+		// Live single-photo / album-node media: prefer the
+		// full-size viewer_image rendition, fall back to image.
+		item.Kind = "image"
+		if md.ViewerImage.URI != "" {
+			item.URL = md.ViewerImage.URI
+			item.Width, item.Height = md.ViewerImage.Width, md.ViewerImage.Height
+		} else {
+			item.URL = md.Image.URI
+			item.Width, item.Height = md.Image.Width, md.Image.Height
+		}
+	default:
+		return
+	}
+	if item.URL == "" || seenMedia[item.URL] {
+		return
+	}
+	seenMedia[item.URL] = true
+	p.MediaItems = append(p.MediaItems, item)
+	if item.Kind == "video" {
+		p.VideoURLs = append(p.VideoURLs, item.URL)
+	} else {
+		p.ImageURLs = append(p.ImageURLs, item.URL)
+	}
 }

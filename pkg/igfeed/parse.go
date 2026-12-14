@@ -7,6 +7,7 @@ package igfeed
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -376,4 +377,56 @@ func scalarString(raw json.RawMessage) string {
 	s := strings.TrimSpace(string(raw))
 	s = strings.Trim(s, `"`)
 	return s
+}
+
+// ParseReelsMedia parses a POST /api/v1/feed/reels_media/ body (stories)
+// into posts in reel order. Paid placements are hard-filtered; any
+// non-story items inside a reel ride along as ordinary media.
+func ParseReelsMedia(body []byte, reelOrder []string) ([]Post, error) {
+	var resp struct {
+		Reels  map[string]*responses.ReelInfo `json:"reels"`
+		Status string                         `json:"status"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("igfeed: unmarshal reels media: %w", err)
+	}
+	if resp.Status != "" && resp.Status != "ok" {
+		return nil, fmt.Errorf("igfeed: reels media status %q", resp.Status)
+	}
+	order := reelOrder
+	if len(order) == 0 {
+		for id := range resp.Reels {
+			order = append(order, id)
+		}
+	}
+	posts := make([]Post, 0)
+	for _, reelID := range order {
+		reel := resp.Reels[reelID]
+		if reel == nil {
+			continue
+		}
+		items := make([]*responses.Items, 0, len(reel.Items))
+		for _, item := range reel.Items {
+			if item != nil {
+				items = append(items, &item.Items)
+			}
+		}
+		sort.Slice(items, func(i, j int) bool {
+			return itemTakenAt(items[i]) < itemTakenAt(items[j])
+		})
+		for _, item := range items {
+			if isSponsoredItem(item) {
+				continue // paid placement in a story — never mirrored
+			}
+			posts = append(posts, mapItem(item))
+		}
+	}
+	return posts, nil
+}
+
+func itemTakenAt(m *responses.Items) int64 {
+	if m.TakenAt > 0 {
+		return int64(m.TakenAt)
+	}
+	return m.DeviceTimestamp
 }

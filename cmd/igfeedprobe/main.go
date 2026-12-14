@@ -105,6 +105,7 @@ func run() error {
 		fromDB        = flag.String("from-db", "", "bridge SQLite DB with an IG login (user_login)")
 		loginID       = flag.String("login-id", "", "only consider this user_login id")
 		doTimeline    = flag.Bool("timeline", false, "run PIG1 home timeline probe")
+		doStories     = flag.Bool("stories", false, "run PIG3 stories tray + reels_media probe")
 		pages         = flag.Int("pages", 1, "timeline/comment pages to fetch")
 		commentsFor   = flag.String("comments-for", "", "PIG2: media id (pk_owner) to load comments for")
 		repliesFor    = flag.String("replies-for-comment", "", "PIG2: top-level comment pk to load child comments for")
@@ -190,7 +191,54 @@ func run() error {
 		fmt.Println("PIG2b: skipped (no -replies-for-comment given)")
 	}
 
+	if *doStories {
+		fmt.Println("PIG3: stories tray + reels_media ...")
+		if err := probeStories(ctx, cli, *outDir); err != nil {
+			fmt.Fprintf(os.Stderr, "PIG3: %v\n", err)
+		} else {
+			fmt.Println("PIG3: done")
+		}
+	} else {
+		fmt.Println("PIG3: skipped (no -stories flag)")
+	}
+
 	fmt.Printf("raw redacted payloads in %s\n", *outDir)
+	return nil
+}
+
+func probeStories(ctx context.Context, cli *instameow.Client, outDir string) error {
+	trayRaw, err := cli.FetchReelsTrayRaw(ctx)
+	if err != nil {
+		return fmt.Errorf("tray fetch: %w", err)
+	}
+	saveRedacted(outDir, "pig3-reels-tray-raw.json", trayRaw)
+	reelIDs := instameow.ReelIDsFromTrayRaw(trayRaw)
+	fmt.Printf("PIG3: tray reels=%d first=%v\n", len(reelIDs), firstN(reelIDs, 3))
+	if len(reelIDs) == 0 {
+		return nil
+	}
+	if len(reelIDs) > 6 {
+		reelIDs = reelIDs[:6]
+	}
+	mediaRaw, err := cli.FetchReelsMediaRaw(ctx, reelIDs)
+	if err != nil {
+		return fmt.Errorf("reels media fetch: %w", err)
+	}
+	saveRedacted(outDir, "pig3-reels-media-raw.json", mediaRaw)
+	posts, err := igfeed.ParseReelsMedia(mediaRaw, reelIDs)
+	if err != nil {
+		return fmt.Errorf("parse reels media: %w", err)
+	}
+	deliverable := 0
+	for _, post := range posts {
+		if post.Deliverable() {
+			deliverable++
+		}
+	}
+	fmt.Printf("PIG3: parsed=%d deliverable=%d raw_items=%d\n", len(posts), deliverable, instameow.ReelItemRawCount(mediaRaw))
+	for _, post := range posts[:min(5, len(posts))] {
+		fmt.Printf("  @%s media=%d type=%d urls=%d taken=%s code=%s\n", post.AuthorName, post.MediaType, len(post.MediaURLs), post.ID, post.CreatedAt.Format("15:04:05"), post.Code)
+	}
 	return nil
 }
 
@@ -324,4 +372,11 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func firstN(values []string, n int) []string {
+	if len(values) > n {
+		return values[:n]
+	}
+	return values
 }

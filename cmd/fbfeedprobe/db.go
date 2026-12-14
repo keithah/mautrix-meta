@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -49,7 +48,9 @@ func loadCookiesFromDB(dbPath string) (*cookies.Cookies, string, error) {
 		if err := json.Unmarshal([]byte(meta), &m); err != nil {
 			continue
 		}
-		if !strings.EqualFold(m.Platform, "facebook") || m.Cookies.Get(cookies.FBCookieXS) == "" {
+		// Live bridge logins are stored as messenger-lite; any login
+		// carrying xs+c_user can drive the FB feed probe.
+		if m.Cookies.Get(cookies.FBCookieXS) == "" || m.Cookies.Get(cookies.FBCookieCUser) == "" {
 			continue
 		}
 		ck := &cookies.Cookies{Platform: types.Facebook}

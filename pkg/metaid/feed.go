@@ -7,6 +7,7 @@ import "maunium.net/go/mautrix/bridgev2/networkid"
 const (
 	FeedKindHome       = "home"
 	FeedKindForYou     = "foryou"
+	FeedKindStories    = "stories"
 	FeedKindGroup      = "group"
 	PlacementInbox     = "inbox"
 	PlacementSpace     = "space"
@@ -20,8 +21,8 @@ const (
 // bridgev2's portal metadata round-trip owns persistence; the poller
 // saves after each successful cycle.
 type FeedPortalMetadata struct {
-	// Kind is "home" (followers recent), "foryou" (ranked For You), or
-	// "group".
+	// Kind is "home" (followers recent), "foryou" (ranked For You),
+	// "stories" (tray stories), or "group".
 	Kind string `json:"kind"`
 	// Variant distinguishes home spellings for display/migration:
 	// FeedVariantRecent (chronological followers) or FeedVariantForYou
@@ -101,7 +102,7 @@ func FeedPortalID(kind, sub string) networkid.PortalID {
 // IsFeedPortalID reports whether a portal ID is in the feed namespace.
 func IsFeedPortalID(id networkid.PortalID) bool {
 	s := string(id)
-	return s == "feed/home" || s == "feed/foryou" || len(s) > len("feed/group/") && s[:len("feed/group/")] == "feed/group/"
+	return s == "feed/home" || s == "feed/foryou" || s == "feed/stories" || len(s) > len("feed/group/") && s[:len("feed/group/")] == "feed/group/"
 }
 
 // ParseFeedPortal extracts (kind, sub) from a feed portal ID.
@@ -112,6 +113,9 @@ func ParseFeedPortal(id networkid.PortalID) (kind, sub string, ok bool) {
 	}
 	if s == "feed/foryou" {
 		return FeedKindForYou, "", true
+	}
+	if s == "feed/stories" {
+		return FeedKindStories, "", true
 	}
 	const gp = "feed/group/"
 	if len(s) > len(gp) && s[:len(gp)] == gp {

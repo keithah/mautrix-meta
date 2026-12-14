@@ -67,6 +67,7 @@ func run() error {
 		repliesFB   = flag.String("replies-doc-id", "", "override Depth1CommentsListPaginationQuery doc_id")
 		variants    = flag.Bool("variants", false, "try several group variable shapes until one is accepted")
 		pages       = flag.Int("pages", 1, "how many pages to fetch when following end_cursor")
+		doStories   = flag.Bool("stories", false, "run P6 stories tray probe")
 		verbose     = flag.Bool("v", false, "verbose logging")
 	)
 	flag.Parse()
@@ -215,6 +216,18 @@ func run() error {
 	} else {
 		fmt.Println("P5: skipped (no -home flag)")
 	}
+	// ---- P6: FB stories tray ----
+	if *doStories {
+		fmt.Println("P6: StoriesTrayRectangularRootQuery replay ...")
+		if err := probeStoriesTray(ctx, cli, *outDir); err != nil {
+			fmt.Fprintf(os.Stderr, "P6: %v\n", err)
+		} else {
+			fmt.Println("P6: done")
+		}
+	} else {
+		fmt.Println("P6: skipped (no -stories flag)")
+	}
+
 	fmt.Printf("raw redacted payloads in %s\n", *outDir)
 	return nil
 }
@@ -665,3 +678,78 @@ func redact(v any) {
 }
 
 var _ = httpclient.ErrCheckpointRequired
+
+func probeStoriesTray(ctx context.Context, cli *messagix.Client, outDir string) error {
+	doc, ok := graphql.GraphQLDocs["StoriesTrayRectangularRootQuery"]
+	if !ok {
+		return fmt.Errorf("StoriesTrayRectangularRootQuery doc not registered")
+	}
+	vars := map[string]any{
+		"blur":              10,
+		"bucketsToFetch":    6,
+		"isFbNotesIncluded": false,
+		"scale":             1,
+		"__relay_internal__pv__StoriesTrayTileCoverImageWidthrelayprovider":                  110,
+		"__relay_internal__pv__StoriesTrayTileCoverImageHeightrelayprovider":                 160,
+		"__relay_internal__pv__StoriesShouldIncludeFbNotesrelayprovider":                     false,
+		"__relay_internal__pv__StoriesTrayTileShouldSkipPrefetchImageURIrelayprovider":       false,
+		"__relay_internal__pv__StoriesTrayProfessionalInset3DEnabledrelayprovider":           true,
+		"__relay_internal__pv__StoriesShouldEnableVideoAutoplayrelayprovider":                true,
+		"__relay_internal__pv__StoriesShouldEnablePhotosensitiveContentWarningrelayprovider": false,
+	}
+	resp, body, err := cli.GetHTTP().MakeGraphQLRequestWithDoc(ctx, doc.FriendlyName, doc, vars)
+	if err != nil {
+		return fmt.Errorf("tray fetch: %w", err)
+	}
+	saveRedacted(outDir, "p6-stories-tray-raw.json", body)
+	buckets, err := fbfeed.ParseStoriesTrayBuckets(body)
+	if err != nil {
+		return fmt.Errorf("parse tray buckets (HTTP %d, %d bytes): %w", resp.StatusCode, len(body), err)
+	}
+	fmt.Printf("P6: tray buckets=%d (HTTP %d, %d bytes)\n", len(buckets), resp.StatusCode, len(body))
+	fetcher := &fbfeed.Fetcher{Transport: httpTransportAdapter{cli: cli}}
+	posts := make([]fbfeed.Post, 0)
+	seen := map[string]bool{}
+	for i, bucket := range buckets {
+		if i >= 3 {
+			break
+		}
+		bucketPosts, err := fetcher.FetchStoryBucket(ctx, bucket)
+		if lastRaw != nil {
+			saveRedacted(outDir, fmt.Sprintf("p6-story-bucket-%s-raw.json", bucket.BucketID), lastRaw)
+			lastRaw = nil
+		}
+		if err != nil {
+			fmt.Printf("  bucket %s (%s): %v\n", bucket.BucketID, bucket.Name, err)
+			continue
+		}
+		for _, post := range bucketPosts {
+			if !seen[post.PostID] {
+				seen[post.PostID] = true
+				posts = append(posts, post)
+			}
+		}
+		fmt.Printf("  bucket %s (%s): posts=%d\n", bucket.BucketID, bucket.Name, len(bucketPosts))
+	}
+	deliverable := 0
+	for _, post := range posts {
+		if post.Deliverable() {
+			deliverable++
+		}
+	}
+	fmt.Printf("P6: posts=%d deliverable=%d\n", len(posts), deliverable)
+	for _, post := range posts[:min(5, len(posts))] {
+		fmt.Printf("  %s media=%d text=%q link=%s\n", post.AuthorName, len(post.MediaItems), tail(post.Text, 60), post.Permalink)
+	}
+	return nil
+}
+
+type httpTransportAdapter struct{ cli *messagix.Client }
+
+var lastRaw []byte
+
+func (a httpTransportAdapter) FetchGraphQL(ctx context.Context, doc graphql.GraphQLDoc, name string, variables map[string]any) ([]byte, error) {
+	_, body, err := a.cli.GetHTTP().MakeGraphQLRequestWithDoc(ctx, name, doc, variables)
+	lastRaw = body
+	return body, err
+}

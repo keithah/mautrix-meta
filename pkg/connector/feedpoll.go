@@ -287,6 +287,41 @@ func parseFBID(s string) int64 {
 	return n
 }
 
+// waitForFBDelivery polls the message DB until every expected part of
+// msgID has a Matrix event id, or timeout elapses. QueueRemoteEvent only
+// queues: the actual send happens later on the portal goroutine, and a
+// send un-archives a space-only room — archiving before the send lands
+// therefore loses to it. Returns true when all parts landed.
+func (m *MetaClient) waitForFBDelivery(ctx context.Context, portal *bridgev2.Portal, msgID networkid.MessageID, wantParts int) bool {
+	if wantParts <= 0 {
+		wantParts = 1
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		parts, err := m.Main.Bridge.DB.Message.GetAllPartsByID(ctx, portal.Receiver, msgID)
+		if err == nil && len(parts) >= wantParts {
+			allSent := true
+			for _, part := range parts {
+				if part.MXID == "" {
+					allSent = false
+					break
+				}
+			}
+			if allSent {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
 // deliverFBPost queues one post (+ its comments thread) into the portal.
 func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal, fetcher *fbfeed.Fetcher, meta *metaid.FeedPortalMetadata, post fbfeed.Post) error {
 	m.primeFBFeedGhost(ctx, post.AuthorID, post.AuthorName, post.AuthorAvatarURL)
@@ -309,6 +344,20 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 	if !res.Success {
 		return fmt.Errorf("queue post %s: %s", post.PostID, res.Error)
 	}
+	// Placement re-assert is registered before the comments fetch: that
+	// fetch can fail and return early below, and an early return before
+	// this defer was registered skipped the re-archive entirely,
+	// leaving a space-only room in the inbox until the next poll.
+	defer func() {
+		if meta.Kind == metaid.FeedKindGroup {
+			// Archive only once this post's own send has landed;
+			// archiving earlier races the send (which un-archives)
+			// and loses. Comment parts queued below may still land
+			// after this; the poll-loop end assert covers those.
+			m.waitForFBDelivery(context.WithoutCancel(ctx), portal, msgID, len(converted.Parts))
+			m.assertFeedGroupPlacementNow(context.WithoutCancel(ctx), portal, meta)
+		}
+	}()
 	// Comments (best-effort at poll time; failures degrade to a later
 	// backfill rather than failing the post).
 	loc := "GROUP_PERMALINK"
@@ -344,15 +393,6 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 			byParent[c.ParentID] = append(byParent[c.ParentID], c)
 		}
 	}
-	// A new post un-archives a space-only room on the server, so
-	// re-assert placement now that this post (and its thread, queued
-	// below) has landed — otherwise the room sits in the inbox until
-	// the next poll cycle.
-	defer func() {
-		if meta.Kind == metaid.FeedKindGroup {
-			m.assertFeedGroupPlacementNow(context.WithoutCancel(ctx), portal, meta)
-		}
-	}()
 	// Inline replies arrive in the same page as their parent; they are
 	// flattened under the post root like the fetched depth-1 ones so a
 	// reply preview is never silently dropped.
@@ -466,6 +506,9 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		}
 		return feedcore.Page{Items: items, EndCursor: pi.EndCursor, HasNext: pi.HasNextPage}, nil
 	}
+	if meta.Kind == metaid.FeedKindStories {
+		return m.pollFBStoriesPortal(ctx, portal, meta, fetcher)
+	}
 	if meta.IsForYou() {
 		return m.pollFBForYouPortal(ctx, portal, meta, fetcher, fetch, postsByKey)
 	}
@@ -568,6 +611,7 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		meta.CatchUpRounds = catchUpRounds
 		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
 	}
+	m.assertFeedGroupPlacementAfterPoll(ctx, portal, meta)
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save catch-up state: %w", err)
 	}
@@ -612,8 +656,65 @@ func (m *MetaClient) pollFBForYouPortal(ctx context.Context, portal *bridgev2.Po
 	if derr != nil {
 		m.UserLogin.Log.Warn().Err(derr).Msg("FB For You feed delivery partially failed")
 	}
+	m.assertFeedGroupPlacementAfterPoll(ctx, portal, meta)
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save For You feed state: %w", err)
+	}
+	return nil
+}
+
+// pollFBStoriesPortal polls the FB stories tray portal. Tray order is
+// ranked and items expire, so like For You this dedupes by the bounded
+// SeenIDs window rather than a timestamp watermark. Stories are
+// delivered as-is (no comment threads: tray stories do not expose the
+// post comment surface this bridge mirrors).
+func (m *MetaClient) pollFBStoriesPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata, fetcher *fbfeed.Fetcher) error {
+	posts, failedBuckets, err := fetcher.FetchStories(ctx, 12, 12)
+	if err == nil && failedBuckets > 0 {
+		m.UserLogin.Log.Warn().Int("failed_buckets", failedBuckets).Msg("FB stories: some buckets failed to fetch")
+	}
+	if err != nil {
+		meta.LastError = fmt.Sprintf("stories tray fetch failed: %v", err)
+		_ = portal.Save(ctx)
+		return nil
+	}
+	meta.LastError = ""
+	meta.LastPolledMS = time.Now().UnixMilli()
+	delivered := 0
+	for _, post := range posts {
+		if meta.HasSeenID(post.PostID) {
+			continue
+		}
+		m.primeFBFeedGhost(ctx, post.AuthorID, post.AuthorName, post.AuthorAvatarURL)
+		msgID := fbPostMessageID(portal.ID, post.PostID)
+		sender := m.makeEventSender(parseFBID(post.AuthorID))
+		converted := m.convertFBFeedPost(ctx, portal, sender, post)
+		res := m.UserLogin.QueueRemoteEvent(&simplevent.PreConvertedMessage{
+			EventMeta: simplevent.EventMeta{
+				Type:        bridgev2.RemoteEventMessage,
+				PortalKey:   portal.PortalKey,
+				Sender:      sender,
+				Timestamp:   post.CreationTime,
+				StreamOrder: post.CreationTime.UnixMilli(),
+			},
+			ID:   msgID,
+			Data: converted,
+		})
+		if !res.Success {
+			meta.LastError = fmt.Sprintf("queue story %s: %s", post.PostID, res.Error)
+			continue
+		}
+		m.waitForFBDelivery(ctx, portal, msgID, len(converted.Parts))
+		meta.RememberID(post.PostID)
+		delivered++
+		if err := portal.Save(ctx); err != nil {
+			return fmt.Errorf("save stories seen window after %s: %w", post.PostID, err)
+		}
+	}
+	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("delivered", delivered).Int("tray", len(posts)).Msg("FB stories poll done")
+	m.assertFeedGroupPlacementAfterPoll(ctx, portal, meta)
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save stories feed state: %w", err)
 	}
 	return nil
 }

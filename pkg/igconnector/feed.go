@@ -37,8 +37,8 @@ var cmdFeed = &commands.FullHandler{
 	Aliases: []string{"feeds"},
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionChats,
-		Description: "Manage the IG feed rooms: `feed home` (followers recent), `feed foryou`, `feed status`, `feed toggle`, `feed reset` (delete and rebuild this room).",
-		Args:        "[home|foryou|status|toggle|reset] ...",
+		Description: "Manage the IG feed rooms: `feed home` (followers recent), `feed foryou`, `feed stories`, `feed status`, `feed toggle`, `feed reset` (delete and rebuild this room).",
+		Args:        "[home|foryou|stories|status|toggle|reset] ...",
 	},
 	RequiresLogin: true,
 }
@@ -50,6 +50,10 @@ func (ic *IGClient) igFeedChatInfo(meta *metaid.FeedPortalMetadata) *bridgev2.Ch
 	if meta != nil && meta.IsForYou() {
 		name = "ig - for you"
 		topic = "Ranked Instagram For You feed (no ads). Read-only feed room."
+	}
+	if meta != nil && meta.Kind == metaid.FeedKindStories {
+		name = "ig - stories"
+		topic = "Instagram stories from people you follow (ranked tray, no ads). Read-only feed room."
 	}
 	roomType := database.RoomTypeDefault
 	icon := &bridgev2.Avatar{MXC: id.ContentURIString("mxc://maunium.net/JxjlbZUlCPULEeHZSwleUXQv")}
@@ -458,6 +462,9 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 		}
 		return feedcore.Page{Items: items, EndCursor: next, HasNext: more}, nil
 	}
+	if meta.Kind == metaid.FeedKindStories {
+		return ic.pollIGStoriesPortal(ctx, portal, meta)
+	}
 	if meta.IsForYou() {
 		return ic.pollIGForYouPortal(ctx, portal, meta, fetch, postsByKey)
 	}
@@ -742,6 +749,8 @@ func fnFeed(ce *commands.Event) {
 		fnIGFeedHome(ce)
 	case "foryou":
 		fnIGFeedForYou(ce)
+	case "stories":
+		fnIGFeedStories(ce)
 	case "status":
 		fnIGFeedStatus(ce)
 	case "toggle":
@@ -749,13 +758,15 @@ func fnFeed(ce *commands.Event) {
 	case "reset":
 		fnIGFeedReset(ce)
 	default:
-		ce.Reply("Usage: `!ig feed home` (followers recent), `!ig feed foryou`, `!ig feed status`, `!ig feed toggle`, `!ig feed reset` (delete + rebuild this feed room)")
+		ce.Reply("Usage: `!ig feed home` (followers recent), `!ig feed foryou`, `!ig feed stories`, `!ig feed status`, `!ig feed toggle`, `!ig feed reset` (delete + rebuild this feed room)")
 	}
 }
 
 func fnIGFeedHome(ce *commands.Event) { fnIGFeedKind(ce, metaid.FeedKindHome) }
 
 func fnIGFeedForYou(ce *commands.Event) { fnIGFeedKind(ce, metaid.FeedKindForYou) }
+
+func fnIGFeedStories(ce *commands.Event) { fnIGFeedKind(ce, metaid.FeedKindStories) }
 
 func fnIGFeedKind(ce *commands.Event, kind string) {
 	cli := igFeedClient(ce)
@@ -873,4 +884,48 @@ func fnIGFeedToggle(ce *commands.Event) {
 		state = "disabled"
 	}
 	ce.Reply(fmt.Sprintf("Feed polling %s for this room", state))
+}
+
+// pollIGStoriesPortal polls the IG stories tray portal. Tray order is
+// ranked and items expire, so delivery is deduped by the bounded
+// SeenIDs window: each cycle reads the tray, fetches its reels, and
+// delivers only unseen story items in tray order.
+func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) error {
+	if ic.Client == nil || !ic.Client.HasNativeSession() {
+		return nil
+	}
+	reelIDs, err := ic.Client.FetchReelsTrayReelIDs(ctx)
+	if err != nil {
+		meta.LastError = fmt.Sprintf("stories tray fetch failed: %v", err)
+		_ = portal.Save(ctx)
+		return nil
+	}
+	posts, err := ic.Client.FetchReelMedia(ctx, reelIDs)
+	if err != nil {
+		meta.LastError = fmt.Sprintf("stories media fetch failed: %v", err)
+		_ = portal.Save(ctx)
+		return nil
+	}
+	meta.LastError = ""
+	meta.LastPolledMS = time.Now().UnixMilli()
+	delivered := 0
+	for _, post := range posts {
+		if meta.HasSeenID(post.ID) || !post.Deliverable() {
+			continue
+		}
+		if err := ic.deliverIGPost(ctx, portal, post); err != nil {
+			meta.LastError = fmt.Sprintf("story delivery failed: %v", err)
+			continue
+		}
+		meta.RememberID(post.ID)
+		delivered++
+		if err := portal.Save(ctx); err != nil {
+			return fmt.Errorf("save stories seen window after %s: %w", post.ID, err)
+		}
+	}
+	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("delivered", delivered).Int("tray_items", len(posts)).Msg("IG stories poll done")
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save stories feed state: %w", err)
+	}
+	return nil
 }
