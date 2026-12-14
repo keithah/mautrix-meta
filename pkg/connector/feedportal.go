@@ -243,21 +243,16 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 		changed = true
 	}
 	if inInbox {
-		// Clear only the mute this bridge applied itself; a mute the user
-		// set is theirs to keep.
-		// Only the default mute this bridge applied is cleared here. A
-		// forever-mute with no BridgeMuted flag was set by the user, and
-		// the poll cycle has no business overriding it.
+		// Clear only the mute this bridge applied itself; a mute the
+		// user set is theirs to keep (it carries no BridgeMuted flag).
 		if meta.BridgeMuted {
 			up.MutedUntil = bridgev2.Unmuted
 			changed = true
+			meta.BridgeMuted = false
+			metaChanged = true
 			if dp := m.UserLogin.User.DoublePuppet(ctx); dp != nil && portal.MXID != "" {
 				_ = dp.MuteRoom(ctx, portal.MXID, bridgev2.Unmuted)
 			}
-		}
-		if meta.BridgeMuted {
-			meta.BridgeMuted = false
-			metaChanged = true
 		}
 		// Un-archive on a real transition, and once for rooms archived by
 		// an earlier build (which never recorded the flag). Repeating it

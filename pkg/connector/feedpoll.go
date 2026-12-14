@@ -240,8 +240,17 @@ func (m *MetaClient) primeFBFeedGhost(ctx context.Context, authorID, name, avata
 	if err != nil || ghost == nil {
 		return
 	}
-	if name != "" && (ghost.Name != name || !ghost.NameSet) {
-		ghost.UpdateName(ctx, name)
+	if name != "" {
+		// Same ghosts as the DM path: apply the configured
+		// displayname template so feed priming does not fight it.
+		parsedID, _ := strconv.ParseInt(authorID, 10, 64)
+		wrapped := m.Main.Config.FormatDisplayname(DisplaynameParams{DisplayName: name, ID: parsedID})
+		if wrapped == "" {
+			wrapped = name
+		}
+		if ghost.Name != wrapped || !ghost.NameSet {
+			ghost.UpdateName(ctx, wrapped)
+		}
 	}
 	if avatarURL == "" && ghost.AvatarMXC == "" {
 		// Group-feed actor nodes carry no profile_picture at all
@@ -296,7 +305,7 @@ func (m *MetaClient) waitForFBDelivery(ctx context.Context, portal *bridgev2.Por
 	if wantParts <= 0 {
 		wantParts = 1
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(12 * time.Second)
 	for {
 		parts, err := m.Main.Bridge.DB.Message.GetAllPartsByID(ctx, portal.Receiver, msgID)
 		if err == nil && len(parts) >= wantParts {
@@ -468,9 +477,10 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	if meta.Disabled {
 		return nil
 	}
-	// Placement is asserted once per cycle by the poll loop; doing it
-	// here as well doubled the DB reads, the MuteRoom calls and the
-	// space-child checks for every group on every tick.
+	// Placement is asserted after delivery (below) and once more at
+	// poll end; asserting it here as well doubled the DB reads, the
+	// MuteRoom calls and the space-child checks for every group on
+	// every tick.
 	m.ensureMessagixClient()
 	if m.Client == nil || m.LoginMeta == nil || m.LoginMeta.Cookies == nil {
 		// Logged out (cookies cleared): skip quietly instead of
@@ -521,13 +531,18 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Msg("FB feed poll collected")
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
-		// Do not keep retrying a resume cursor the server rejects: the
-		// next poll starts at the head again (delivered posts are
-		// deduped) instead of never seeing anything newer.
-		meta.CatchingUp = false
-		meta.NextCursor = ""
-		meta.CatchUpRounds = 0
-		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
+		// A resume cursor the server rejects must be dropped or the
+		// poll never sees the head again; a transient network/GraphQL
+		// failure must NOT discard the backlog. Heuristic: cursor and
+		// variable-value rejections name the cursor/value problem.
+		errText := fmt.Sprintf("%v", res.Err)
+		if strings.Contains(errText, "invalid_cursor") || strings.Contains(errText, "noncoercible") ||
+			strings.Contains(errText, "missing_required_variable") || strings.Contains(errText, "cursor") {
+			meta.CatchingUp = false
+			meta.NextCursor = ""
+			meta.CatchUpRounds = 0
+			meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
+		}
 		_ = portal.Save(ctx)
 		return nil
 	}

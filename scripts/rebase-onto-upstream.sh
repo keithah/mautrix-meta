@@ -17,16 +17,22 @@
 #                 placement race fix
 #
 # Usage:
-#   scripts/rebase-onto-upstream.sh            # fetch origin/main, rebase, verify
+#   scripts/rebase-onto-upstream.sh            # fetch upstream, rebase, verify
 #   scripts/rebase-onto-upstream.sh v1.2.3     # rebase onto a specific ref
 #
 # The rebase stops at the first conflicting layer, so you can see which
 # layer conflicts and resolve just that one, then `git rebase --continue`.
 set -euo pipefail
 
-BRANCH="${1:-origin/main}"
+BRANCH="${1:-upstream/main}"
 cd "$(git rev-parse --show-toplevel)"
+CUR="$(git branch --show-current)"
+if [ "$CUR" != "feat/meta-feeds-clean" ]; then
+  echo "error: run from feat/meta-feeds-clean (currently on '$CUR')" >&2
+  exit 1
+fi
 git fetch -q origin || true
+git fetch -q upstream || true
 
 echo "==> rebasing feat/meta-feeds-clean onto $BRANCH"
 git rebase "$BRANCH"
@@ -36,7 +42,7 @@ for sha in $(git rev-list --reverse "$BRANCH"..HEAD); do
   printf '  %s ' "$(git rev-parse --short "$sha")"
   rm -rf /tmp/rebase-verify
   git worktree add -q /tmp/rebase-verify "$sha" >/dev/null 2>&1
-  (cd /tmp/rebase-verify && go build ./... >/dev/null 2>&1) \
+  (cd /tmp/rebase-verify && GOEXPERIMENT=jsonv2 CGO_ENABLED=1 go build -tags goolm ./... >/dev/null 2>&1 && GOEXPERIMENT=jsonv2 CGO_ENABLED=1 go test -tags goolm ./pkg/fbfeed/ ./pkg/igfeed/ ./pkg/metaid/ ./pkg/feedcore/ ./pkg/feedmedia/ ./pkg/instameow/ ./pkg/messagix/cookies/ ./pkg/messagix/useragent/ >/dev/null 2>&1) \
     && echo OK \
     || { echo FAILED; git worktree remove --force /tmp/rebase-verify; exit 1; }
   git worktree remove --force /tmp/rebase-verify

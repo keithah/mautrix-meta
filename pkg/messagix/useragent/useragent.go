@@ -132,18 +132,9 @@ func IdentityFromUserAgent(ua string) BrowserIdentity {
 	if strings.Contains(ua, "Mobile") || strings.Contains(ua, "Android") {
 		id.SecCHMobile = "?1"
 	}
-	if dpr := dprFromUserAgent(ua); dpr != "" {
-		id.DPR = dpr
-	}
 	id.BrowserName = browserNameFromUserAgent(ua)
 	id.OSName = platformFromUserAgent(ua)
 	return id
-}
-
-func dprFromUserAgent(ua string) string {
-	// Best-effort only: a Retina-class desktop UA has no DPR signal,
-	// so keep the default "1" unless the UA plainly says otherwise.
-	return ""
 }
 
 func browserNameFromUserAgent(ua string) string {

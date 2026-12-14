@@ -38,6 +38,11 @@ import (
 )
 
 var mediaHTTPClient *http.Client
+
+// HTTPClient returns the bridge-configured media HTTP client (proxy +
+// settings applied by SetHTTP/SetProxy), or nil if unset.
+func HTTPClient() *http.Client { return mediaHTTPClient }
+
 var BypassOnionForMedia bool
 
 func SetProxy(proxy string) {

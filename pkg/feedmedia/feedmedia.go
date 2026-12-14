@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"time"
 
+	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
+
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -17,7 +19,7 @@ import (
 
 // Options bound a single download so a slow CDN cannot stall a poll.
 type Options struct {
-	// MaxBytes caps a single media download (0 = 25 MiB default).
+	// MaxBytes caps a single media download (0 = 100 MiB default).
 	MaxBytes int64
 	// Client overrides the HTTP client (tests).
 	Client *http.Client
@@ -35,6 +37,13 @@ func (o Options) maxBytes() int64 {
 func (o Options) httpClient() *http.Client {
 	if o.Client != nil {
 		return o.Client
+	}
+	if c := mediadl.HTTPClient(); c != nil {
+		// Clone so the per-download timeout does not mutate the
+		// shared bridge client.
+		clone := *c
+		clone.Timeout = 60 * time.Second
+		return &clone
 	}
 	return &http.Client{Timeout: 60 * time.Second}
 }

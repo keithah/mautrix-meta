@@ -132,3 +132,48 @@ func TestCookiesUserAgentOnlyJar(t *testing.T) {
 		t.Fatalf("empty jar got %v", names)
 	}
 }
+
+func TestCookieMarshalRollbackCompat(t *testing.T) {
+	// No UA stored: emit the legacy bare-map shape so older builds
+	// (which unmarshal straight into a cookie map) can still read it.
+	c := &Cookies{}
+	c.UpdateValues(nil)
+	c.Set(FBCookieXS, "session-token")
+	c.Set(FBCookieCUser, "123")
+	data, err := c.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bare map[MetaCookieName]string
+	if err := json.Unmarshal(data, &bare); err != nil {
+		t.Fatalf("bare-map unmarshal (old-build shape) failed: %v", err)
+	}
+	if bare["xs"] != "session-token" || bare["c_user"] != "123" {
+		t.Fatalf("bare map = %v", bare)
+	}
+	// With a UA: wrapper shape round-trips UA + values, and still
+	// unmarshals in this build.
+	c.SetUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
+	data, err = c.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2 := &Cookies{}
+	if err := c2.UnmarshalJSON(data); err != nil {
+		t.Fatal(err)
+	}
+	if c2.Get("xs") != "session-token" {
+		t.Fatalf("wrapped xs = %q", c2.Get("xs"))
+	}
+	if c2.GetUserAgent() == "" {
+		t.Fatal("wrapped UA lost")
+	}
+	// Legacy bare map still accepted by this build.
+	legacy := &Cookies{}
+	if err := legacy.UnmarshalJSON([]byte(`{"xs":"abc","c_user":"7"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Get("xs") != "abc" {
+		t.Fatalf("legacy xs = %q", legacy.Get("xs"))
+	}
+}

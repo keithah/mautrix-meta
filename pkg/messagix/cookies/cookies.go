@@ -116,6 +116,12 @@ func (c *Cookies) UpdateValues(newValues map[MetaCookieName]string) {
 func (c *Cookies) MarshalJSON() ([]byte, error) {
 	c.lock.RLock()
 	defer c.lock.RUnlock()
+	// Emit the legacy bare-map shape when no user agent is stored, so
+	// an older build can still read the login (rollback safety); the
+	// wrapper is only needed to carry the UA.
+	if c.userAgent == "" {
+		return json.Marshal(c.values)
+	}
 	return json.Marshal(struct {
 		Values    map[MetaCookieName]string `json:"values,omitempty"`
 		UserAgent string                    `json:"user_agent,omitempty"`

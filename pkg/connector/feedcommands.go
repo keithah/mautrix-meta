@@ -542,8 +542,9 @@ func (m *MetaClient) pollFBFeedPortalLogged(ctx context.Context, portal *bridgev
 	defer unlock()
 	if err := m.pollFBFeedPortal(ctx, portal, meta); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("Feed poll failed")
+	} else {
+		meta.LastPolledMS = time.Now().UnixMilli()
 	}
-	meta.LastPolledMS = time.Now().UnixMilli()
 	if err := portal.Save(ctx); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("Failed to save feed poll time")
 	}

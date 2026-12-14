@@ -149,7 +149,7 @@ func Collect(fetch Fetcher, startCursor, watermarkKey string, watermarkTime time
 
 		reachedWatermark := false
 		for _, it := range pg.Items {
-			if newest.Key == "" && page == 0 {
+			if newest.Key == "" {
 				newest = it
 			}
 			if isAtOrBeforeWatermark(it, watermarkKey, watermarkTime) {

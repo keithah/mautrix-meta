@@ -164,11 +164,16 @@ func parseTrayStory(raw json.RawMessage, ownerID, ownerName, ownerAvatar string)
 			URL  string     `json:"url"`
 		} `json:"actor"`
 		Attachments json.RawMessage `json:"attachments"`
+		// Ad markers (same shapes the feed parser filters on).
+		ThDatSpo      json.RawMessage `json:"th_dat_spo"`
+		SponsoredData json.RawMessage `json:"sponsored_data"`
+		SubtitleText  json.RawMessage `json:"subtitle_text_with_entities"`
 	}
 	if json.Unmarshal(raw, &node) != nil {
 		return Post{}, false
 	}
 	post := Post{
+		Sponsored:       isSponsoredStory(node.ThDatSpo, node.SponsoredData, node.SubtitleText),
 		PostID:          string(node.ID),
 		CreationTime:    time.Unix(node.CreationTime, 0).UTC(),
 		AuthorID:        ownerID,
@@ -243,4 +248,31 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// isSponsoredStory applies the feed parser's ad markers to a tray
+// story node: an advertiser identity block, sponsored_data, or a
+// "Sponsored" subtitle entity.
+func isSponsoredStory(thDatSpo, sponsoredData, subtitle json.RawMessage) bool {
+	if len(thDatSpo) > 0 && string(thDatSpo) != "null" {
+		return true
+	}
+	if len(sponsoredData) > 0 && string(sponsoredData) != "null" {
+		return true
+	}
+	if len(subtitle) > 0 {
+		var st struct {
+			Ranges []struct {
+				Text string `json:"text"`
+			} `json:"ranges"`
+		}
+		if json.Unmarshal(subtitle, &st) == nil {
+			for _, r := range st.Ranges {
+				if r.Text == "Sponsored" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

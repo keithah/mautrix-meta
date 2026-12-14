@@ -1,6 +1,9 @@
 package feedmedia
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"maunium.net/go/mautrix/bridgev2"
@@ -49,5 +52,35 @@ func TestMergeCaptionShape(t *testing.T) {
 	merged.Content.EnsureHasHTML()
 	if merged.Content.Body == "" || merged.Content.FormattedBody == "" {
 		t.Fatalf("EnsureHasHTML wiped caption: body=%q formatted=%q", merged.Content.Body, merged.Content.FormattedBody)
+	}
+}
+
+func TestDownloadSizeCapAndStatus(t *testing.T) {
+	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("0123456789"))
+	}))
+	defer big.Close()
+	ctx := context.Background()
+	if _, _, err := Download(ctx, big.URL, Options{MaxBytes: 4}); err == nil {
+		t.Fatal("expected size-cap error")
+	}
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer notFound.Close()
+	if _, _, err := Download(ctx, notFound.URL, Options{}); err == nil {
+		t.Fatal("expected non-200 error")
+	}
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write([]byte("jpegbytes"))
+	}))
+	defer okSrv.Close()
+	data, mime, err := Download(ctx, okSrv.URL, Options{})
+	if err != nil || string(data) != "jpegbytes" || mime != "image/jpeg" {
+		t.Fatalf("data=%q mime=%q err=%v", data, mime, err)
+	}
+	if got := (Options{}).maxBytes(); got != 100<<20 {
+		t.Fatalf("default cap = %d, want 100MiB", got)
 	}
 }
