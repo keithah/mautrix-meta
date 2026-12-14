@@ -176,6 +176,9 @@ func (ic *IGClient) ensureIGID(ctx context.Context, portal *bridgev2.Portal) (*m
 }
 
 func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
+	if metaid.IsFeedPortalID(msg.Portal.ID) {
+		return nil, bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — posts cannot be sent to Instagram from here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if ic.LoginMeta.Cookies == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
@@ -399,6 +402,9 @@ func (ic *IGClient) PreHandleMatrixReaction(ctx context.Context, msg *bridgev2.M
 }
 
 func (ic *IGClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
+	if metaid.IsFeedPortalID(msg.Portal.ID) {
+		return nil, bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — reactions cannot be sent to Instagram from here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if ic.LoginMeta.Cookies == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
@@ -445,6 +451,9 @@ func (ic *IGClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Matr
 }
 
 func (ic *IGClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
+	if metaid.IsFeedPortalID(msg.Portal.ID) {
+		return bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — reactions cannot be removed here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if ic.LoginMeta.Cookies == nil {
 		return bridgev2.ErrNotLoggedIn
 	}
@@ -485,6 +494,9 @@ func (ic *IGClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev
 }
 
 func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixEdit) error {
+	if metaid.IsFeedPortalID(edit.Portal.ID) {
+		return bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — edits are not supported here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if ic.LoginMeta.Cookies == nil {
 		return bridgev2.ErrNotLoggedIn
 	}
@@ -523,6 +535,9 @@ func (ic *IGClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixE
 }
 
 func (ic *IGClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
+	if metaid.IsFeedPortalID(msg.Portal.ID) {
+		return bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — messages cannot be removed here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if ic.LoginMeta.Cookies == nil {
 		return bridgev2.ErrNotLoggedIn
 	}

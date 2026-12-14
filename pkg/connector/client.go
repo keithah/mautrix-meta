@@ -24,6 +24,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
+	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -52,6 +53,13 @@ type MetaClient struct {
 	communityStaleLock   exsync.KeyedMutex[int64]
 	backfillLock         sync.Mutex
 	mediaRefreshLock     exsync.KeyedMutex[int64]
+	cookieSaveLock       sync.Mutex
+	lastCookieSave       time.Time
+	lastCookieSnapshot   string
+	lastCookieSession    string
+	messagixLock         sync.Mutex
+	loadMessagesDone     atomic.Bool
+	lastContactAvatarTry map[string]time.Time
 	connectLock          sync.Mutex
 	pushRegistrationLock sync.Mutex
 	stopConnectAttempt   atomic.Pointer[context.CancelFunc]
@@ -72,6 +80,10 @@ type MetaClient struct {
 	connectBackgroundWAEventCount  atomic.Uint32
 
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
+	feedPollerStarted     atomic.Bool
+	feedPollerCancel      atomic.Pointer[context.CancelFunc]
+	feedPollLocks         sync.Map // portal id -> *sync.Mutex
+	feedWarmed            atomic.Bool
 	lastFullReconnect     time.Time
 	lastError24Reconnect  time.Time
 	connectWaiter         *exsync.Event
@@ -149,6 +161,11 @@ var (
 )
 
 func (m *MetaClient) ensureMessagixClient() {
+	// Connect calls this before taking connectLock, and the feed poller
+	// calls it too: without the lock two clients (and two cookie hooks)
+	// can be built from the same login.
+	m.messagixLock.Lock()
+	defer m.messagixLock.Unlock()
 	if m.LoginMeta.Cookies != nil && m.Client == nil {
 		m.LoginMeta.Cookies.Platform = m.LoginMeta.Platform
 		m.Client = messagix.NewClient(
@@ -156,6 +173,7 @@ func (m *MetaClient) ensureMessagixClient() {
 			m.UserLogin.Log.With().Str("component", "messagix").Logger(),
 			m.Main.getMessagixConfig(),
 		)
+		m.Client.GetHTTP().OnCookiesUpdated = m.persistCookiesThrottled
 		m.Client.SetEventHandler(m.handleMetaEvent)
 		m.Client.MessengerLite.SetNativeSession(m.LoginMeta.NativeSession)
 		if m.Main.Config.ProxyOther && m.Main.Bridge.Config.Proxy.IsConfigured() {
@@ -164,7 +182,60 @@ func (m *MetaClient) ensureMessagixClient() {
 	}
 }
 
+// persistCookiesThrottled copies the client's live (possibly rotated)
+// cookie jar into the login metadata and saves it, throttled to once
+// a minute and only when the jar actually changed. Without this a
+// restart resumes from the cookies captured at login, so Meta's
+// rotated xs/dat values are lost and the replayed jar looks stale.
+func (m *MetaClient) persistCookiesThrottled() {
+	if m.LoginMeta == nil || m.LoginMeta.Cookies == nil {
+		return
+	}
+	snap := m.LoginMeta.Cookies.Snapshot()
+	if snap == nil {
+		return
+	}
+	joined := ""
+	session := ""
+	for _, name := range []cookies.MetaCookieName{cookies.FBCookieXS, cookies.FBCookieCUser, cookies.MetaCookieDatr, cookies.FBCookieFR, cookies.FBCookieSB} {
+		joined += string(name) + "=" + snap[name] + ";"
+	}
+	for _, name := range []cookies.MetaCookieName{cookies.FBCookieXS, cookies.FBCookieCUser, cookies.MetaCookieDatr} {
+		session += string(name) + "=" + snap[name] + ";"
+	}
+	m.cookieSaveLock.Lock()
+	defer m.cookieSaveLock.Unlock()
+	now := time.Now()
+	if joined == m.lastCookieSnapshot {
+		return
+	}
+	// The throttle exists to avoid write storms on incidental cookie
+	// churn. A rotated session cookie is not incidental: it is the
+	// credential that gets the login killed if the stored copy is stale,
+	// so it is written immediately.
+	sessionRotated := session != m.lastCookieSession
+	if !sessionRotated && !m.lastCookieSave.IsZero() && now.Sub(m.lastCookieSave) < time.Minute {
+		return
+	}
+	m.lastCookieSave = now
+	m.UserLogin.Log.Debug().Msg("Persisting rotated FB session cookies")
+	if err := m.UserLogin.Save(context.WithoutCancel(context.Background())); err != nil {
+		// Leave the snapshot unrecorded so the next rotation (or the
+		// next call after the throttle window) retries the save.
+		m.UserLogin.Log.Warn().Err(err).Msg("Failed to save rotated cookies")
+		return
+	}
+	m.lastCookieSnapshot = joined
+	m.lastCookieSession = session
+}
+
 func (m *MetaClient) Connect(ctx context.Context) {
+	if m.Main.Config.Feed.Enabled && m.feedPollerStarted.CompareAndSwap(false, true) {
+		// Build the HTTP client first: the poller's first cycle runs
+		// immediately and must not race client initialization.
+		m.ensureMessagixClient()
+		m.startFeedPoller(ctx)
+	}
 	if !m.connectLock.TryLock() {
 		zerolog.Ctx(ctx).Error().Msg("Connect called multiple times in parallel")
 		return
@@ -253,7 +324,11 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 	}
 	m.initialTableHandled.Store(false)
 	m.permanentErrored.Store(false)
+	m.loadMessagesDone.Store(false)
 	currentUser, initialTable, err := cli.LoadMessagesPage(ctx)
+	if err == nil {
+		m.loadMessagesDone.Store(true)
+	}
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to load messages page")
 		if stopPeriodicReconnect := m.stopPeriodicReconnect.Swap(nil); stopPeriodicReconnect != nil {
@@ -639,6 +714,12 @@ func (m *MetaClient) saveConnectionState(ctx context.Context, state json.RawMess
 }
 
 func (m *MetaClient) Disconnect() {
+	if cancel := m.feedPollerCancel.Swap(nil); cancel != nil && *cancel != nil {
+		(*cancel)()
+	}
+	// Allow the next Connect to start a poller: the client is rebuilt on
+	// relink, and leaving this set would silence the feed for good.
+	m.feedPollerStarted.Store(false)
 	state := m.disconnect(true)
 	if !m.initialTableHandled.Load() {
 		if state != nil {

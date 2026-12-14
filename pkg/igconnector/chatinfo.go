@@ -39,6 +39,9 @@ import (
 )
 
 func (ic *IGClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+	if metaid.IsFeedPortalID(portal.ID) {
+		return ic.igFeedChatInfo(), nil
+	}
 	if ic.Client.HasNativeSession() {
 		meta, err := ic.ensureIGID(ctx, portal)
 		if err != nil {
