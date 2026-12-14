@@ -2,6 +2,7 @@ package fbfeed
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -246,6 +247,20 @@ func ParseGroupFeedIncludingAds(merged []byte) ([]Post, PageInfo, error) {
 	return posts, pi, nil
 }
 
+// groupIDFromPermalink extracts the group id from a
+// facebook.com/groups/<id>/posts/<post> permalink.
+func groupIDFromPermalink(plink string) string {
+	i := strings.Index(plink, "/groups/")
+	if i < 0 {
+		return ""
+	}
+	rest := plink[i+len("/groups/"):]
+	if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+		rest = rest[:j]
+	}
+	return rest
+}
+
 func parseStoryNode(raw json.RawMessage) (Post, bool) {
 	var n storyNode
 	if err := json.Unmarshal(raw, &n); err != nil {
@@ -283,6 +298,15 @@ func parseStoryNode(raw json.RawMessage) (Post, bool) {
 	if n.To != nil && n.To.Typename == "Group" {
 		p.GroupID = n.To.ID
 		p.GroupName = n.To.Name
+	}
+	if p.GroupID == "" && strings.Contains(plink, "/groups/") {
+		// Group stories can arrive with the `to` node nested inside
+		// comet_sections instead of at the top level; the permalink still
+		// identifies them, and they must stay out of the Home room.
+		p.GroupID = groupIDFromPermalink(plink)
+		if p.GroupID == "" {
+			p.GroupID = "unknown"
+		}
 	}
 	if len(n.Actors) > 0 {
 		p.AuthorID = n.Actors[0].ID

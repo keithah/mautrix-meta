@@ -145,6 +145,11 @@ func (c *Cookies) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		c.values = wrapped.Values
+		if c.values == nil {
+			// A jar that only recorded an identity still needs a map:
+			// Set would panic on a nil map.
+			c.values = map[MetaCookieName]string{}
+		}
 		c.userAgent = wrapped.UserAgent
 		return nil
 	}

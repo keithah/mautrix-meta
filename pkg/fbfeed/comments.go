@@ -208,9 +208,6 @@ func appendComment(out *[]Comment, seen map[string]bool, cn commentNode, parent 
 // ParseReplies parses a merged Depth1CommentsListPaginationQuery response:
 // data.node.replies_connection edges for one parent comment.
 func ParseReplies(merged []byte) ([]Comment, PageInfo, error) {
-	if err := checkGraphQLErrors(merged); err != nil {
-		return nil, PageInfo{}, err
-	}
 	var root struct {
 		Data struct {
 			Node *struct {
@@ -222,6 +219,11 @@ func ParseReplies(merged []byte) ([]Comment, PageInfo, error) {
 		return nil, PageInfo{}, fmt.Errorf("unmarshal replies payload: %w", err)
 	}
 	if root.Data.Node == nil {
+		// A deferred fragment can report an error beside a usable list;
+		// the error decides only when no list arrived at all.
+		if err := checkGraphQLErrors(merged); err != nil {
+			return nil, PageInfo{}, err
+		}
 		return nil, PageInfo{}, ErrNoCommentList
 	}
 	conn := root.Data.Node.RepliesConnection

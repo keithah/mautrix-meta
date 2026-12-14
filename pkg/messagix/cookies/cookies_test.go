@@ -104,3 +104,31 @@ func TestCookiesUserAgentRoundTrip(t *testing.T) {
 		t.Fatalf("identity platform = %s, want macOS", id.SecCHPlatform)
 	}
 }
+
+// TestCookiesUserAgentOnlyJar: a jar that recorded an identity but no
+// cookies must decode to an empty (non-nil) set — Set used to panic on a
+// nil map — and must never invent a cookie named "user_agent".
+func TestCookiesUserAgentOnlyJar(t *testing.T) {
+	c := &Cookies{}
+	if err := json.Unmarshal([]byte(`{"user_agent":"Mozilla/5.0 (Macintosh) Chrome/151.0.0.0"}`), c); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.GetUserAgent(); got == "" {
+		t.Fatal("user agent lost")
+	}
+	if names := c.GetNames(); len(names) != 0 {
+		t.Fatalf("expected no cookies, got %v", names)
+	}
+	c.Set(MetaCookieDatr, "later") // must not panic on a nil map
+	if got := c.Get(MetaCookieDatr); got != "later" {
+		t.Fatalf("Set after identity-only load: %q", got)
+	}
+	// And an empty object stays an empty set.
+	empty := &Cookies{}
+	if err := json.Unmarshal([]byte(`{}`), empty); err != nil {
+		t.Fatal(err)
+	}
+	if names := empty.GetNames(); len(names) != 0 {
+		t.Fatalf("empty jar got %v", names)
+	}
+}

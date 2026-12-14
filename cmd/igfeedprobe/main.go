@@ -44,8 +44,11 @@ func main() {
 
 // loginMetadata is the subset of user_login.metadata we need.
 type loginMetadata struct {
-	Platform               string                        `json:"platform"`
-	Cookies                map[string]string             `json:"cookies"`
+	Platform string `json:"platform"`
+	// Cookies are decoded with cookies.Cookies' own unmarshaller: the
+	// stored shape wraps the value map (plus the login user agent), and
+	// a plain map cannot read it.
+	Cookies                cookies.Cookies               `json:"cookies"`
 	InstagramNativeSession *types.InstagramNativeSession `json:"instagram_native_session"`
 	MobileLoginDevice      *types.InstagramLoginDevice   `json:"mobile_login_device"`
 }
@@ -87,11 +90,8 @@ func loadIGSessionFromDB(dbPath string, loginIDFilter string) (*types.InstagramN
 			continue
 		}
 		ck := &cookies.Cookies{Platform: types.Instagram}
-		vals := map[cookies.MetaCookieName]string{}
-		for k, v := range m.Cookies {
-			vals[cookies.MetaCookieName(k)] = v
-		}
-		ck.UpdateValues(vals)
+		ck.UpdateValues(m.Cookies.GetAll())
+		ck.SetUserAgent(m.Cookies.GetUserAgent())
 		return m.InstagramNativeSession, ck, id, nil
 	}
 	if loginIDFilter != "" {
