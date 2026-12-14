@@ -180,7 +180,7 @@ func (ic *IGClient) convertIGFeedPost(ctx context.Context, portal *bridgev2.Port
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			part, err := feedmedia.Part(ctx, intent, portal.MXID, m, feedmedia.Options{
+			part, err := feedmedia.Part(ctx, intent, m, feedmedia.Options{
 				UserAgent: "Instagram 275.0.0.27.98 Android",
 			})
 			if err != nil {

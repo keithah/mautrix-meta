@@ -14,7 +14,6 @@ import (
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
-	"maunium.net/go/mautrix/id"
 )
 
 // Options bound a single download so a slow CDN cannot stall a poll.
@@ -118,8 +117,12 @@ func extFor(mime string, hint string) string {
 }
 
 // Part downloads and re-hosts one media item as a ConvertedMessagePart.
-// intent is the sending user's MatrixAPI (UploadMedia needs the room).
-func Part(ctx context.Context, intent bridgev2.MatrixAPI, portalMXID id.RoomID, m Media, opts Options) (*bridgev2.ConvertedMessagePart, error) {
+// intent is the sending user's MatrixAPI. The upload is deliberately
+// roomless (empty room id): hungryserv rejects room-scoped presigned
+// PUTs from the bot intent, and the returned MXC is room-agnostic, so
+// room-scoped encryption settings do not apply. Callers must not read
+// room context into this signature.
+func Part(ctx context.Context, intent bridgev2.MatrixAPI, m Media, opts Options) (*bridgev2.ConvertedMessagePart, error) {
 	// Bound the whole download+upload. Hungryserv PUTs from docker01
 	// take 20-130s for multi-MB files, so the budget must exceed that
 	// or everything degrades to links; parallel callers keep batches

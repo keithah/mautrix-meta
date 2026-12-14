@@ -55,6 +55,46 @@ func TestMergeCaptionShape(t *testing.T) {
 	}
 }
 
+func TestDownloadUserAgentOverride(t *testing.T) {
+	var gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		w.Write([]byte("x"))
+	}))
+	defer srv.Close()
+	if _, _, err := Download(context.Background(), srv.URL, Options{UserAgent: "Instagram 275.0.0.27.98 Android"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotUA != "Instagram 275.0.0.27.98 Android" {
+		t.Fatalf("UA = %q, want override", gotUA)
+	}
+	// Default UA when unset.
+	if _, _, err := Download(context.Background(), srv.URL, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if gotUA == "" || gotUA == "Instagram 275.0.0.27.98 Android" {
+		t.Fatalf("default UA = %q, want feed-mirror default", gotUA)
+	}
+}
+
+func TestExtForFallback(t *testing.T) {
+	if got := extFor("image/jpeg", ""); got != ".jpg" {
+		t.Fatalf("jpeg ext = %q", got)
+	}
+	if got := extFor("video/mp4", ""); got != ".mp4" {
+		t.Fatalf("mp4 ext = %q", got)
+	}
+	if got := extFor("application/octet-stream", "photo.png"); got != ".png" {
+		t.Fatalf("hint ext = %q, want .png", got)
+	}
+	if got := extFor("application/octet-stream", "noext"); got != ".bin" {
+		t.Fatalf("unknown ext = %q, want .bin", got)
+	}
+	if got := extFor("", ""); got != ".bin" {
+		t.Fatalf("empty ext = %q, want .bin", got)
+	}
+}
+
 func TestDownloadSizeCapAndStatus(t *testing.T) {
 	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("0123456789"))

@@ -84,7 +84,7 @@ func (m *MetaClient) convertFBFeedPost(ctx context.Context, portal *bridgev2.Por
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			part, err := feedmedia.Part(ctx, intent, portal.MXID, mm, feedmedia.Options{})
+			part, err := feedmedia.Part(ctx, intent, mm, feedmedia.Options{})
 			if err != nil {
 				m.UserLogin.Log.Debug().Err(err).Str("media_url", mm.URL).Msg("FB feed media re-host failed; linking instead")
 				partsMu.Lock()
