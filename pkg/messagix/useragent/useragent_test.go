@@ -74,3 +74,22 @@ func TestIdentityFromUserAgent(t *testing.T) {
 		}
 	})
 }
+
+func TestIOSUserAgentIsNotMacOS(t *testing.T) {
+	const iosSafari = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+	id := IdentityFromUserAgent(iosSafari)
+	if id.OSName != "iOS" {
+		t.Fatalf("OSName = %q, want iOS", id.OSName)
+	}
+	if id.UserAgent != iosSafari {
+		t.Fatalf("UserAgent = %q", id.UserAgent)
+	}
+	// Safari sends no Chromium client hints, so the identity must not
+	// claim any even though the platform is iOS.
+	if id.SendClientHints {
+		t.Fatal("iOS Safari must not send Chromium client hints")
+	}
+	if id.SecCHMobile != "" || id.SecCHPlatform != "" {
+		t.Fatalf("hints must be empty, got mobile=%q platform=%q", id.SecCHMobile, id.SecCHPlatform)
+	}
+}

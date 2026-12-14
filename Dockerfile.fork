@@ -16,11 +16,15 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . ./
 
 ARG VERSION=dev
+# Commit and build time are separate from the version tag: reporting the
+# tag in all three hides which revision the binary was built from.
+ARG COMMIT=${VERSION}
+ARG BUILD_TIME=${VERSION}
 ARG BIN=mautrix-meta
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOEXPERIMENT=jsonv2 CGO_ENABLED=1 go build -tags goolm \
-        -ldflags "-X main.Tag=${VERSION} -X main.Commit=${VERSION} -X main.BuildTime=${VERSION}" \
+        -ldflags "-X main.Tag=${VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME}" \
         -o /build/bin/${BIN} ./cmd/${BIN}
 
 FROM alpine:3.21 AS runtime

@@ -92,9 +92,6 @@ type commentConnection struct {
 // CommentsListComponentsPaginationQuery response. It flattens replies one level
 // deep with ParentID pointing at the top-level comment.
 func ParseComments(merged []byte) ([]Comment, PageInfo, error) {
-	if err := checkGraphQLErrors(merged); err != nil {
-		return nil, PageInfo{}, err
-	}
 	var root struct {
 		Data struct {
 			Node *commentListNode `json:"node"`
@@ -104,6 +101,11 @@ func ParseComments(merged []byte) ([]Comment, PageInfo, error) {
 		return nil, PageInfo{}, fmt.Errorf("unmarshal comments payload: %w", err)
 	}
 	if root.Data.Node == nil {
+		// Deferred fragments can report an error beside a usable list, so
+		// the error only decides the outcome when there is no list at all.
+		if err := checkGraphQLErrors(merged); err != nil {
+			return nil, PageInfo{}, err
+		}
 		return nil, PageInfo{}, ErrNoCommentList
 	}
 	out, pi := flattenCommentList(root.Data.Node), root.Data.Node.pageInfo()

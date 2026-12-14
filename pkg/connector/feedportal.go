@@ -114,11 +114,13 @@ func (m *MetaClient) feedChatInfo(meta *metaid.FeedPortalMetadata) *bridgev2.Cha
 		userLocal.MutedUntil = ptr.Ptr(event.MutedForever)
 	}
 	return &bridgev2.ChatInfo{
-		Name:           &name,
-		Avatar:         icon,
-		Topic:          &topic,
-		Type:           &roomType,
-		CanBackfill:    true,
+		Name:   &name,
+		Avatar: icon,
+		Topic:  &topic,
+		Type:   &roomType,
+		// Feed rooms are mirrors of posts that arrive from now on;
+		// there is no history fetch behind this portal.
+		CanBackfill:    false,
 		MessageRequest: ptr.Ptr(false),
 		Members: &bridgev2.ChatMemberList{
 			IsFull:           false,
@@ -199,12 +201,9 @@ func (m *MetaClient) unarchiveFeedGroup(ctx context.Context, portal *bridgev2.Po
 // assertFeedGroupPlacement re-asserts per-group placement on every
 // poll/ensure. Cheap: one row read, writes only when wrong.
 func (m *MetaClient) assertFeedGroupPlacement(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) {
-	// bridgev2's addToUserSpaces fires async work on portal loads, so
-	// re-assert once more shortly after to always write last.
-	go func() {
-		time.Sleep(3 * time.Second)
-		m.assertFeedGroupPlacementNow(context.WithoutCancel(ctx), portal, meta)
-	}()
+	// Space membership is unconditional now and the inbox is controlled
+	// by archiving, so a single assert per poll is enough: a delayed
+	// duplicate only spawned a goroutine per room per cycle.
 	m.assertFeedGroupPlacementNow(ctx, portal, meta)
 }
 
@@ -216,6 +215,7 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 	inInbox := m.feedGroupInInbox(meta)
 	m.ensureFeedGroupSpaceChild(ctx, portal)
 	changed := false
+	metaChanged := false
 	// Every group room belongs to the FB space now: archive (below)
 	// is what keeps a room out of the inbox, so space membership is
 	// unconditional and bridgev2 won't fight this flag.
@@ -233,16 +233,31 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 				_ = dp.MuteRoom(ctx, portal.MXID, bridgev2.Unmuted)
 			}
 		}
+		// Only on a real transition: MarkUnread would otherwise mark
+		// the room unread on every poll.
+		if meta.Archived {
+			m.unarchiveFeedGroup(ctx, portal)
+			meta.Archived = false
+			metaChanged = true
+		}
 	} else {
-		if !up.MutedUntil.After(time.Now()) {
+		// Mute by default, but only when no mute state was ever
+		// written: a room the user unmuted must not be re-muted on
+		// every poll.
+		if up.MutedUntil.IsZero() {
 			up.MutedUntil = event.MutedForever
 			changed = true
 			if dp := m.UserLogin.User.DoublePuppet(ctx); dp != nil && portal.MXID != "" {
 				_ = dp.MuteRoom(ctx, portal.MXID, event.MutedForever)
 			}
 		}
-		// Out of the inbox: archive (Beeper's own inbox control).
+		// Out of the inbox: archive (Beeper's own inbox control). A new
+		// message un-archives a chat, so this repeats every poll.
 		m.archiveFeedGroup(ctx, portal)
+		if !meta.Archived {
+			meta.Archived = true
+			metaChanged = true
+		}
 	}
 	if changed {
 		if err := m.Main.Bridge.DB.UserPortal.Put(ctx, up); err != nil {
@@ -253,7 +268,13 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 				Bool("in_inbox", inInbox).
 				Bool("in_space", up.InSpace != nil && *up.InSpace).
 				Time("muted_until", up.MutedUntil).
+				Bool("archived", meta.Archived).
 				Msg("fill: applied feed group placement")
+		}
+	}
+	if metaChanged {
+		if err := portal.Save(ctx); err != nil {
+			m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.PortalKey.ID)).Msg("fill: failed to save feed portal placement flag")
 		}
 	}
 }

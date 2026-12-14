@@ -661,6 +661,12 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		if response != nil && (errors.Is(err, ErrChallengeRequired) || errors.Is(err, ErrCheckpointRequired)) {
 			// Keep checkpoint cookies without rotating the proxy. http.Client.Do
 			// wraps the redirect error with a URL that may contain private tokens.
+			if c.parent.GetCookies() != nil {
+				c.parent.GetCookies().UpdateFromResponse(response)
+				if c.OnCookiesUpdated != nil {
+					c.OnCookiesUpdated()
+				}
+			}
 			return response, nil, errors.Unwrap(err)
 		}
 		challengePath, checkpointPath := accountVerificationPath(newRequest.URL.Path)

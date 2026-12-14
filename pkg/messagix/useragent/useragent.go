@@ -153,6 +153,10 @@ func browserNameFromUserAgent(ua string) string {
 
 func platformFromUserAgent(ua string) string {
 	switch {
+	// iPhone/iPad user agents contain "like Mac OS X", so they have to
+	// be matched before the desktop pattern.
+	case strings.Contains(ua, "iPhone"), strings.Contains(ua, "iPad"), strings.Contains(ua, "iPod"):
+		return "iOS"
 	case strings.Contains(ua, "Macintosh") || strings.Contains(ua, "Mac OS X"):
 		return "macOS"
 	case strings.Contains(ua, "Windows"):
@@ -161,8 +165,6 @@ func platformFromUserAgent(ua string) string {
 		return "Android"
 	case strings.Contains(ua, "CrOS"):
 		return "Chrome OS"
-	case strings.Contains(ua, "iPhone"), strings.Contains(ua, "iPad"):
-		return "iOS"
 	default:
 		return OSName
 	}

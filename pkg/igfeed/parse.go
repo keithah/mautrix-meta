@@ -169,14 +169,24 @@ func mapItem(m *responses.Items) Post {
 			continue
 		}
 		p.CarouselIDs = append(p.CarouselIDs, child.Pk.String())
-		// Surface child media too: the mirror can show the first image even
-		// when the parent carries no renditions of its own.
+		// Surface every child's media: a carousel is one post, so
+		// mirroring only the first item loses the rest of the album.
 		cp := mapItem(child)
-		if len(cp.MediaURLs) > 0 && len(p.MediaURLs) == 0 {
-			p.MediaURLs = append(p.MediaURLs, cp.MediaURLs...)
+		for _, m := range cp.MediaURLs {
+			p.MediaURLs = appendUniqueMedia(p.MediaURLs, m)
 		}
 	}
 	return p
+}
+
+// appendUniqueMedia appends m unless the same URL is already present.
+func appendUniqueMedia(list []MediaURL, m MediaURL) []MediaURL {
+	for _, existing := range list {
+		if existing.URL == m.URL {
+			return list
+		}
+	}
+	return append(list, m)
 }
 
 func bestImage(cands []responses.Candidates) *responses.Candidates {

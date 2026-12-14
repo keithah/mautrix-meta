@@ -237,7 +237,12 @@ func initCaps() {
 	metaFeedCaps = metaCapsGroup.Clone()
 	metaFeedCaps.ID += "+feed"
 	metaFeedCaps.Reaction = event.CapLevelRejected
+	// Threading is what the mirror uses to hang comments under a post;
+	// composing is not supported, so clients must not offer it.
 	metaFeedCaps.Thread = event.CapLevelFullySupported
+	metaFeedCaps.Reply = event.CapLevelRejected
+	metaFeedCaps.Poll = event.CapLevelRejected
+	metaFeedCaps.PollEnd = event.CapLevelUnsupported
 	metaFeedCaps.MessageRequest = nil
 	metaFeedCaps.Edit = event.CapLevelRejected
 	metaFeedCaps.Delete = event.CapLevelRejected

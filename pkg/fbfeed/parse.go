@@ -238,6 +238,11 @@ func ParseGroupFeedIncludingAds(merged []byte) ([]Post, PageInfo, error) {
 			posts = append(posts, p)
 		}
 	}
+	if len(posts) == 0 && len(env.Errors) > 0 {
+		// Nothing survived the parse and the server did report errors:
+		// returning an empty page would look like "caught up".
+		return nil, PageInfo{}, errGraphQLErrors(env.Errors)
+	}
 	return posts, pi, nil
 }
 

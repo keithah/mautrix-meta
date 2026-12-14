@@ -126,12 +126,24 @@ func (c *Cookies) UnmarshalJSON(data []byte) error {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 	// Current format wraps values + user agent; a bare map is the
-	// legacy shape from before the identity was persisted.
-	var wrapped struct {
-		Values    map[MetaCookieName]string `json:"values,omitempty"`
-		UserAgent string                    `json:"user_agent,omitempty"`
+	// legacy shape from before the identity was persisted. Detect the
+	// wrapper by its keys: a jar holding only a user agent has no
+	// "values" key, and unmarshalling that as a cookie map would invent
+	// a cookie named "user_agent".
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
 	}
-	if err := json.Unmarshal(data, &wrapped); err == nil && wrapped.Values != nil {
+	_, hasValues := probe["values"]
+	_, hasUserAgent := probe["user_agent"]
+	if hasValues || hasUserAgent {
+		var wrapped struct {
+			Values    map[MetaCookieName]string `json:"values,omitempty"`
+			UserAgent string                    `json:"user_agent,omitempty"`
+		}
+		if err := json.Unmarshal(data, &wrapped); err != nil {
+			return err
+		}
 		c.values = wrapped.Values
 		c.userAgent = wrapped.UserAgent
 		return nil

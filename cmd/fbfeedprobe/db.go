@@ -13,11 +13,13 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 )
 
-// loginMetadata is the subset of user_login.metadata we need.
+// loginMetadata is the subset of user_login.metadata we need. Cookies
+// are decoded with cookies.Cookies' own unmarshaller: the stored shape
+// wraps the value map (and the login user agent), and a plain
+// map[string]string cannot read it.
 type loginMetadata struct {
-	Platform string                     `json:"platform"`
-	Cookies  map[string]string          `json:"cookies"`
-	Extra    map[string]json.RawMessage `json:"-"`
+	Platform string          `json:"platform"`
+	Cookies  cookies.Cookies `json:"cookies"`
 }
 
 // loadCookiesFromDB reads the first Facebook login from a bridge SQLite DB
@@ -47,15 +49,12 @@ func loadCookiesFromDB(dbPath string) (*cookies.Cookies, string, error) {
 		if err := json.Unmarshal([]byte(meta), &m); err != nil {
 			continue
 		}
-		if !strings.EqualFold(m.Platform, "facebook") || m.Cookies["xs"] == "" {
+		if !strings.EqualFold(m.Platform, "facebook") || m.Cookies.Get(cookies.FBCookieXS) == "" {
 			continue
 		}
 		ck := &cookies.Cookies{Platform: types.Facebook}
-		vals := map[cookies.MetaCookieName]string{}
-		for k, v := range m.Cookies {
-			vals[cookies.MetaCookieName(k)] = v
-		}
-		ck.UpdateValues(vals)
+		ck.UpdateValues(m.Cookies.GetAll())
+		ck.SetUserAgent(m.Cookies.GetUserAgent())
 		return ck, id, nil
 	}
 	return nil, "", fmt.Errorf("no facebook login with cookies found in %s", dbPath)

@@ -206,7 +206,12 @@ func initCaps() {
 	igFeedCaps = igCapsGroup.Clone()
 	igFeedCaps.ID += "+feed"
 	igFeedCaps.Reaction = event.CapLevelRejected
+	// The mirror threads comments under a post but cannot send, so the
+	// composer and poll creation stay closed.
 	igFeedCaps.Thread = event.CapLevelFullySupported
+	igFeedCaps.Reply = event.CapLevelRejected
+	igFeedCaps.Poll = event.CapLevelRejected
+	igFeedCaps.PollEnd = event.CapLevelUnsupported
 	igFeedCaps.MessageRequest = nil
 	igFeedCaps.Edit = event.CapLevelRejected
 	igFeedCaps.Delete = event.CapLevelRejected
