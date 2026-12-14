@@ -1053,6 +1053,14 @@ func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Po
 		_ = portal.Save(ctx)
 		return nil
 	}
+	// reels_media rejects oversized batches (HTTP 400 with the full
+	// ~120-id tray; the probe's 6-id request worked). Tray order is
+	// ranked and stories expire in 24h, so fetch a bounded head
+	// slice per cycle instead of the whole tray.
+	const maxReelsPerPoll = 12
+	if len(reelIDs) > maxReelsPerPoll {
+		reelIDs = reelIDs[:maxReelsPerPoll]
+	}
 	posts, err := cli.FetchReelMedia(ctx, reelIDs)
 	if err != nil {
 		meta.LastError = fmt.Sprintf("stories media fetch failed: %v", err)
