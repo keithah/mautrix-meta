@@ -110,6 +110,9 @@ func (m *MetaClient) getTrayStickerID(ctx context.Context, msg *bridgev2.MatrixM
 }
 
 func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
+	if metaid.IsFeedPortalID(msg.Portal.ID) {
+		return nil, bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — posts cannot be sent to Facebook from here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if m.LoginMeta.Cookies == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
@@ -335,6 +338,9 @@ func wrapRevoke(message *waConsumerApplication.ConsumerApplication_RevokeMessage
 }
 
 func (m *MetaClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
+	if metaid.IsFeedPortalID(msg.Portal.ID) {
+		return nil, bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — reactions cannot be sent to Facebook from here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if m.LoginMeta.Cookies == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
@@ -379,6 +385,9 @@ func (m *MetaClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 }
 
 func (m *MetaClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
+	if metaid.IsFeedPortalID(msg.Portal.ID) {
+		return bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — reactions cannot be removed here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if m.LoginMeta.Cookies == nil {
 		return bridgev2.ErrNotLoggedIn
 	}
@@ -428,6 +437,9 @@ func (m *MetaClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridge
 }
 
 func (m *MetaClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.MatrixEdit) error {
+	if metaid.IsFeedPortalID(edit.Portal.ID) {
+		return bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — edits are not supported here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if edit.EditTarget.Metadata.(*metaid.MessageMetadata).PollResponse {
 		return bridgev2.ErrEditsNotSupported
 	}
@@ -546,6 +558,9 @@ func (m *MetaClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.Matrix
 }
 
 func (m *MetaClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
+	if metaid.IsFeedPortalID(msg.Portal.ID) {
+		return bridgev2.WrapErrorInStatus(errFeedReadOnly).WithMessage("This feed room is read-only — messages cannot be removed here.").WithIsCertain(true).WithSendNotice(true).WithErrorAsMessage()
+	}
 	if msg.TargetMessage.Metadata.(*metaid.MessageMetadata).PollResponse {
 		return bridgev2.ErrRedactionsNotSupported
 	}

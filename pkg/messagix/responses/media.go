@@ -376,36 +376,39 @@ type Items struct {
 	OriginalHeight                      int                       `json:"original_height,omitempty"`
 	IsArtistPick                        bool                      `json:"is_artist_pick,omitempty"`
 	ProductType                         string                    `json:"product_type,omitempty"`
-	IsPaidPartnership                   bool                      `json:"is_paid_partnership,omitempty"`
-	MusicMetadata                       any                       `json:"music_metadata,omitempty"`
-	OrganicTrackingToken                string                    `json:"organic_tracking_token,omitempty"`
-	IsThirdPartyDownloadsEligible       bool                      `json:"is_third_party_downloads_eligible,omitempty"`
-	CommerceIntegrityReviewDecision     string                    `json:"commerce_integrity_review_decision,omitempty"`
-	IgMediaSharingDisabled              bool                      `json:"ig_media_sharing_disabled,omitempty"`
-	IsOpenToPublicSubmission            bool                      `json:"is_open_to_public_submission,omitempty"`
-	CarouselMediaIDs                    []types.StringOrNumber    `json:"carousel_media_ids,omitempty"`
-	CarouselMedia                       []*Items                  `json:"carousel_media,omitempty"`
-	CommentingDisabledForViewer         bool                      `json:"commenting_disabled_for_viewer,omitempty"`
-	CommentThreadingEnabled             bool                      `json:"comment_threading_enabled,omitempty"`
-	MaxNumVisiblePreviewComments        int                       `json:"max_num_visible_preview_comments,omitempty"`
-	HasMoreComments                     bool                      `json:"has_more_comments,omitempty"`
-	PreviewComments                     []any                     `json:"preview_comments,omitempty"`
-	Comments                            []any                     `json:"comments,omitempty"`
-	CommentCount                        int                       `json:"comment_count,omitempty"`
-	CanViewMorePreviewComments          bool                      `json:"can_view_more_preview_comments,omitempty"`
-	HideViewAllCommentEntrypoint        bool                      `json:"hide_view_all_comment_entrypoint,omitempty"`
-	InlineComposerDisplayCondition      string                    `json:"inline_composer_display_condition,omitempty"`
-	SubscribeCtaVisible                 bool                      `json:"subscribe_cta_visible,omitempty"`
-	HasDelayedMetadata                  bool                      `json:"has_delayed_metadata,omitempty"`
-	IsAutoCreated                       bool                      `json:"is_auto_created,omitempty"`
-	IsQuietPost                         bool                      `json:"is_quiet_post,omitempty"`
-	IsCutoutStickerAllowed              bool                      `json:"is_cutout_sticker_allowed,omitempty"`
-	ClipsMetadata                       ClipsMetadata             `json:"clips_metadata,omitempty"`
-	IsDashEligible                      int                       `json:"is_dash_eligible,omitempty"`
-	VideoDashManifest                   string                    `json:"video_dash_manifest,omitempty"`
-	VideoCodec                          string                    `json:"video_codec,omitempty"`
-	NumberOfQualities                   int                       `json:"number_of_qualities,omitempty"`
-	VideoVersions                       []VideoVersions           `json:"video_versions,omitempty"`
-	HasAudio                            bool                      `json:"has_audio,omitempty"`
-	VideoDuration                       float64                   `json:"video_duration,omitempty"`
+	// AdID is set on paid placements in timeline payloads (product_type "ad").
+	// Arrives as a JSON number; normalized by the StringOrNumber type.
+	AdID                            types.StringOrNumber   `json:"ad_id,omitempty"`
+	IsPaidPartnership               bool                   `json:"is_paid_partnership,omitempty"`
+	MusicMetadata                   any                    `json:"music_metadata,omitempty"`
+	OrganicTrackingToken            string                 `json:"organic_tracking_token,omitempty"`
+	IsThirdPartyDownloadsEligible   bool                   `json:"is_third_party_downloads_eligible,omitempty"`
+	CommerceIntegrityReviewDecision string                 `json:"commerce_integrity_review_decision,omitempty"`
+	IgMediaSharingDisabled          bool                   `json:"ig_media_sharing_disabled,omitempty"`
+	IsOpenToPublicSubmission        bool                   `json:"is_open_to_public_submission,omitempty"`
+	CarouselMediaIDs                []types.StringOrNumber `json:"carousel_media_ids,omitempty"`
+	CarouselMedia                   []*Items               `json:"carousel_media,omitempty"`
+	CommentingDisabledForViewer     bool                   `json:"commenting_disabled_for_viewer,omitempty"`
+	CommentThreadingEnabled         bool                   `json:"comment_threading_enabled,omitempty"`
+	MaxNumVisiblePreviewComments    int                    `json:"max_num_visible_preview_comments,omitempty"`
+	HasMoreComments                 bool                   `json:"has_more_comments,omitempty"`
+	PreviewComments                 []any                  `json:"preview_comments,omitempty"`
+	Comments                        []any                  `json:"comments,omitempty"`
+	CommentCount                    int                    `json:"comment_count,omitempty"`
+	CanViewMorePreviewComments      bool                   `json:"can_view_more_preview_comments,omitempty"`
+	HideViewAllCommentEntrypoint    bool                   `json:"hide_view_all_comment_entrypoint,omitempty"`
+	InlineComposerDisplayCondition  string                 `json:"inline_composer_display_condition,omitempty"`
+	SubscribeCtaVisible             bool                   `json:"subscribe_cta_visible,omitempty"`
+	HasDelayedMetadata              bool                   `json:"has_delayed_metadata,omitempty"`
+	IsAutoCreated                   bool                   `json:"is_auto_created,omitempty"`
+	IsQuietPost                     bool                   `json:"is_quiet_post,omitempty"`
+	IsCutoutStickerAllowed          bool                   `json:"is_cutout_sticker_allowed,omitempty"`
+	ClipsMetadata                   ClipsMetadata          `json:"clips_metadata,omitempty"`
+	IsDashEligible                  int                    `json:"is_dash_eligible,omitempty"`
+	VideoDashManifest               string                 `json:"video_dash_manifest,omitempty"`
+	VideoCodec                      string                 `json:"video_codec,omitempty"`
+	NumberOfQualities               int                    `json:"number_of_qualities,omitempty"`
+	VideoVersions                   []VideoVersions        `json:"video_versions,omitempty"`
+	HasAudio                        bool                   `json:"has_audio,omitempty"`
+	VideoDuration                   float64                `json:"video_duration,omitempty"`
 }

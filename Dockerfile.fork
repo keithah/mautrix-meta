@@ -1,0 +1,45 @@
+# syntax=docker/dockerfile:1
+# Fork deployment image for keithah/meta (feat/meta-feeds), following the
+# sh-twitter pattern: cgo for sqlite3, pure-Go olm (goolm), uid 1000, /data volume.
+# Upstream uses `go tool maubuild` (build-fb.sh); this Dockerfile builds the
+# same binary directly so VERSION/COMMIT can be pinned from compose.
+
+FROM golang:1.26-alpine AS builder
+
+# cgo is required for the sqlite3 driver (mxmain).
+RUN apk add --no-cache build-base git
+
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY . ./
+
+ARG VERSION=dev
+# Commit and build time are separate from the version tag: reporting the
+# tag in all three hides which revision the binary was built from.
+ARG COMMIT=
+ARG BUILD_TIME=
+ARG BIN=mautrix-meta
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOEXPERIMENT=jsonv2 CGO_ENABLED=1 go build -tags goolm \
+        -ldflags "-X main.Tag=${VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME}" \
+        -o /build/bin/${BIN} ./cmd/${BIN}
+
+FROM alpine:3.21 AS runtime
+
+# ffmpeg is used opportunistically by the connector for video thumbnails.
+RUN apk add --no-cache ca-certificates tzdata sqlite-libs ffmpeg \
+    && adduser -D -u 1000 bridge
+
+ARG BIN=mautrix-meta
+COPY --from=builder /build/bin/${BIN} /usr/local/bin/mautrix-bin
+
+VOLUME /data
+WORKDIR /data
+USER bridge
+
+ENTRYPOINT ["/usr/local/bin/mautrix-bin"]
+CMD ["-c", "/data/config.yaml"]
+

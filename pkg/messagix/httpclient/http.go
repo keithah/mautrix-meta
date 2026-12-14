@@ -29,11 +29,15 @@ import (
 )
 
 type HTTPClient struct {
-	parent          Client
-	log             *zerolog.Logger
-	graphQLRequests int
-	lsRequests      int
-	configs         *Configs
+	// OnCookiesUpdated, if set, is called after a response's Set-Cookie
+	// headers have been merged into the cookie store, so bridges can
+	// persist rotated session cookies.
+	OnCookiesUpdated func()
+	parent           Client
+	log              *zerolog.Logger
+	graphQLRequests  int
+	lsRequests       int
+	configs          *Configs
 
 	HTTP            *http.Client
 	HTTPSettings    exhttp.ClientSettings
@@ -657,6 +661,12 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		if response != nil && (errors.Is(err, ErrChallengeRequired) || errors.Is(err, ErrCheckpointRequired)) {
 			// Keep checkpoint cookies without rotating the proxy. http.Client.Do
 			// wraps the redirect error with a URL that may contain private tokens.
+			if c.parent.GetCookies() != nil {
+				c.parent.GetCookies().UpdateFromResponse(response)
+				if c.OnCookiesUpdated != nil {
+					c.OnCookiesUpdated()
+				}
+			}
 			return response, nil, errors.Unwrap(err)
 		}
 		challengePath, checkpointPath := accountVerificationPath(newRequest.URL.Path)
@@ -667,6 +677,12 @@ func (c *HTTPClient) makeRequestOnce(ctx context.Context, httpClient *http.Clien
 		return nil, nil, fmt.Errorf("%w: %w", ErrRequestFailed, err)
 	}
 	responseBody, readErr := io.ReadAll(response.Body)
+	if c.parent.GetCookies() != nil {
+		c.parent.GetCookies().UpdateFromResponse(response)
+		if c.OnCookiesUpdated != nil {
+			c.OnCookiesUpdated()
+		}
+	}
 	if response.StatusCode == http.StatusTooManyRequests {
 		return response, responseBody, ErrRateLimited
 	} else if readErr != nil {
@@ -690,7 +706,6 @@ func (c *HTTPClient) fetchPageData(ctx context.Context, page string) ([]byte, er
 		return e.Strs("cookie_names", c.parent.GetCookies().GetNames())
 	})
 	if response != nil {
-		c.parent.GetCookies().UpdateFromResponse(response)
 		if err != nil && c.LogRedactedLoginResponses {
 			evt := c.log.Debug().
 				Str("url", page).
@@ -714,15 +729,21 @@ func (c *HTTPClient) BuildHeaders(withCookies, isSecFetchDocument bool) http.Hea
 		headers.Set("accept", "*/*")
 	}
 	headers.Set("accept-language", "en-US,en;q=0.9")
-	headers.Set("dpr", useragent.DPR)
-	headers.Set("user-agent", useragent.UserAgent)
-	headers.Set("sec-ch-ua", useragent.SecCHUserAgent)
-	headers.Set("sec-ch-ua-platform", useragent.SecCHPlatform)
-	headers.Set("sec-ch-prefers-color-scheme", useragent.SecCHPrefersColorScheme)
-	headers.Set("sec-ch-ua-full-version-list", useragent.SecCHFullVersionList)
-	headers.Set("sec-ch-ua-mobile", useragent.SecCHMobile)
-	headers.Set("sec-ch-ua-model", useragent.SecCHModel)
-	headers.Set("sec-ch-ua-platform-version", useragent.SecCHPlatformVersion)
+	identity := useragent.DefaultIdentity()
+	if ck := c.parent.GetCookies(); ck != nil {
+		identity = ck.Identity()
+	}
+	headers.Set("dpr", identity.DPR)
+	headers.Set("user-agent", identity.UserAgent)
+	if identity.SendClientHints {
+		headers.Set("sec-ch-ua", identity.SecCHUserAgent)
+		headers.Set("sec-ch-ua-platform", identity.SecCHPlatform)
+		headers.Set("sec-ch-prefers-color-scheme", useragent.SecCHPrefersColorScheme)
+		headers.Set("sec-ch-ua-full-version-list", identity.SecCHFullVersionList)
+		headers.Set("sec-ch-ua-mobile", identity.SecCHMobile)
+		headers.Set("sec-ch-ua-model", identity.SecCHModel)
+		headers.Set("sec-ch-ua-platform-version", identity.SecCHPlatformVersion)
+	}
 
 	if isSecFetchDocument {
 		headers.Set("sec-fetch-dest", "document")

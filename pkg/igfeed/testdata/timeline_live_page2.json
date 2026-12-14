@@ -1,0 +1,285 @@
+{
+  "feed_items": [
+    {
+      "media_or_ad": {
+        "pk": 4045134577797610551,
+        "id": "4045134577797610551_2252528",
+        "code": "ExampleCode6",
+        "media_type": 1,
+        "product_type": "feed",
+        "taken_at": 1796437703,
+        "like_count": 179,
+        "comment_count": 25,
+        "caption": {
+          "text": "example text 242"
+        },
+        "user": {
+          "pk": 2252528,
+          "username": "example_user_0",
+          "full_name": "Example Person 892"
+        },
+        "image_versions2": {
+          "candidates": [
+            {
+              "url": "https://example.invalid/95.bin",
+              "width": 1080,
+              "height": 1160
+            },
+            {
+              "url": "https://example.invalid/96.bin",
+              "width": 480,
+              "height": 516
+            }
+          ]
+        }
+      }
+    },
+    {
+      "threads_in_feed_unit": {}
+    },
+    {
+      "clips_netego": {}
+    },
+    {
+      "media_or_ad": {
+        "pk": 4004416362376242565,
+        "id": "4004416362376242565_69047512596_mccr40091ae1",
+        "code": "ExampleCode7",
+        "media_type": 8,
+        "product_type": "ad",
+        "ad_id": 120251758329020679,
+        "taken_at": 1791583651,
+        "like_count": 2420,
+        "comment_count": 78,
+        "caption": {
+          "text": "example text 243"
+        },
+        "user": {
+          "pk": 69047512596,
+          "username": "example_user_1",
+          "full_name": "Example Person 893"
+        },
+        "carousel_media": [
+          {
+            "pk": 4004416362057326345,
+            "id": "4004416362057326345_69047512596_card_mccr40091ae1",
+            "media_type": 1,
+            "caption": {
+              "text": "example text 244"
+            },
+            "user": {},
+            "image_versions2": {
+              "candidates": [
+                {
+                  "url": "https://example.invalid/97.bin",
+                  "width": 1344,
+                  "height": 1680
+                }
+              ]
+            }
+          },
+          {
+            "pk": 4004416362376242565,
+            "id": "4004416362376242565_69047512596_card_mccr40091ae1",
+            "media_type": 1,
+            "caption": {
+              "text": "example text 245"
+            },
+            "user": {},
+            "image_versions2": {
+              "candidates": [
+                {
+                  "url": "https://example.invalid/98.bin",
+                  "width": 1344,
+                  "height": 1680
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "explore_story": {
+        "source": "feed_recs_ttsn_u2i_fresh_combined_pool",
+        "media_or_ad": {
+          "pk": 4050851261208352638,
+          "id": "4050851261208352638_186035629",
+          "code": "ExampleCode8",
+          "media_type": 2,
+          "product_type": "clips",
+          "taken_at": 1797186095,
+          "like_count": 21033,
+          "comment_count": 121,
+          "caption": {
+            "text": "example text 246"
+          },
+          "user": {
+            "pk": 186035629,
+            "username": "example_user_2",
+            "full_name": "Example Person 894"
+          },
+          "image_versions2": {
+            "candidates": [
+              {
+                "url": "https://example.invalid/99.bin",
+                "width": 480,
+                "height": 852
+              }
+            ]
+          },
+          "video_versions": [
+            {
+              "url": "https://example.invalid/100.bin",
+              "width": 720,
+              "height": 1280,
+              "type": 101
+            },
+            {
+              "url": "https://example.invalid/101.bin",
+              "width": 720,
+              "height": 1280,
+              "type": 102
+            }
+          ]
+        }
+      }
+    },
+    {
+      "explore_story": {
+        "source": "frr_15s_timespent_reels_media_triggers",
+        "media_or_ad": {
+          "pk": 4041884400863646228,
+          "id": "4041884400863646228_26998412739",
+          "code": "ExampleCode9",
+          "media_type": 2,
+          "product_type": "clips",
+          "taken_at": 1796050225,
+          "like_count": 1127,
+          "comment_count": 1055,
+          "caption": {
+            "text": "example text 247"
+          },
+          "user": {
+            "pk": 26998412739,
+            "username": "example_user_3",
+            "full_name": "Example Person 895"
+          },
+          "image_versions2": {
+            "candidates": [
+              {
+                "url": "https://example.invalid/102.bin",
+                "width": 480,
+                "height": 852
+              }
+            ]
+          },
+          "video_versions": [
+            {
+              "url": "https://example.invalid/103.bin",
+              "width": 720,
+              "height": 1280,
+              "type": 101
+            },
+            {
+              "url": "https://example.invalid/104.bin",
+              "width": 720,
+              "height": 1280,
+              "type": 102
+            }
+          ]
+        }
+      }
+    },
+    {
+      "media_or_ad": {
+        "pk": 4032736882116912358,
+        "id": "4032736882116912358_37635755_mccr40091ae1",
+        "code": "ExampleCode10",
+        "media_type": 2,
+        "product_type": "ad",
+        "ad_id": 120250195859890644,
+        "taken_at": 1794959720,
+        "like_count": 9,
+        "comment_count": 0,
+        "caption": {
+          "text": "example text 248"
+        },
+        "user": {
+          "pk": 37635755,
+          "username": "example_user_4",
+          "full_name": "Example Person 896"
+        },
+        "image_versions2": {
+          "candidates": [
+            {
+              "url": "https://example.invalid/105.bin",
+              "width": 480,
+              "height": 853
+            }
+          ]
+        },
+        "video_versions": [
+          {
+            "url": "https://example.invalid/106.bin",
+            "width": 720,
+            "height": 1280,
+            "type": 101
+          },
+          {
+            "url": "https://example.invalid/107.bin",
+            "width": 720,
+            "height": 1280,
+            "type": 102
+          }
+        ]
+      }
+    },
+    {
+      "media_or_ad": {
+        "pk": 4038274283736237646,
+        "id": "4038274283736237646_44085803272_mccr40091ae1",
+        "code": "ExampleCode11",
+        "media_type": 2,
+        "product_type": "ad",
+        "taken_at": 1795619830,
+        "like_count": 13,
+        "comment_count": 1,
+        "caption": {
+          "text": "example text 249"
+        },
+        "user": {
+          "pk": 44085803272,
+          "username": "example_user_5",
+          "full_name": "Example Person 897"
+        },
+        "image_versions2": {
+          "candidates": [
+            {
+              "url": "https://example.invalid/108.bin",
+              "width": 480,
+              "height": 853
+            }
+          ]
+        },
+        "video_versions": [
+          {
+            "url": "https://example.invalid/109.bin",
+            "width": 720,
+            "height": 1280,
+            "type": 101
+          },
+          {
+            "url": "https://example.invalid/110.bin",
+            "width": 720,
+            "height": 1280,
+            "type": 102
+          }
+        ]
+      }
+    }
+  ],
+  "next_max_id": "GgYYkQEAHVsj6rHzLzi2_n9uVkcAAAeeIKjdPCA4g2EDhZpCNziifCVf9B0AADe8Rmp3NCM4bOY57TkrAACFpTIcd4uSN35XRH7Cgzc4FJKroHKoFzjm5DHz0yj3N06GsbsQ1Qo4q0DE-0Jx9jd2_LZetWqzNxalihm48no3Ibe1iQq8KjiZDoQyzQzlNwbji0G1Vr03Fqz8t4rOaDIWBBgQY29sZF9zdGFydF9mZXRjaHIaBhjBDwAdWyPqsfMvOLb-f25WRwAAB54gqN08IDiDYQOFmkI3OPUisABCIDc4e5dkmek9AABUlJIjQsQXOEQPhPjz9zg4feoVYSl9NDivUc8RRBE2OKAZh8sENjI4hkyBbzCEIDgbmESlP04AAFGqJmt8ZSo4eJkg6jxVNzhCZEvGklsdOI6FRVJMBDU4DJw42CoC8Tc3vEZqdzQjOH2RZBe8MAAA9hC68okDBzipz4NmvxUZOFUHGwI1Mjg4WnswBhpkDTjWH85WnFg3OEj2Fan8Tzk4Nhw145eXozebcJn39hUvOGd2ROhGrzY4JhObGEVtFjhs90lXegcYOIUzO7_nszc49pTHikoRLDhkRcWZlDctOMs4T5jE7Sw43PcGpizANjhPqxYMY5w2OH8rC28ygiI4i5yFFzxZNTgbyDD59docOL1ot3CvHzk4Jou-_raqJzgEpSmrJ385OAQihNabvyA4Gm1OdaQjNziT6LMSx1g4ODfmiFQVdjk4P8gIvWJ_OTjdRzOiPco2OP-etQlYMB043LiSbZKONzi9myVqIGMvOK05oIvOMzE4onwlX_QdAAB-V0R-woM3OBSSq6ByqBc4VF-6awooAAC1a5jSAicyOFJX1Uk0KQAAqQQI27j6BTjzPBNzC9kpOF0PWWbwIAAA9QgR-7hzEjhxvb1RRWQiOOxgqK38BwAAlympZ0StNzhJkCFE6vcxOL4yIPPuUCI4FLkQum4LAAAX4aAPRNMKOH8CBX8X-iE4rpwEL_JdIDio2swku3cBOKohs-oe0_Y32bXJhMYwMjjr4qOPGRs1ON93Pg_rvjc47vyihZK3MTikGWrqpk8AAKzUhlDouTU4qQqc3XFo_jeUNyDbwdU0OPdLznc1ziY4sbY0kZ6jODjeZxx3fPUuOFq6GG808zY4OybGd1bMNDiCMgRoMOA0ODeHjnGyiKc3tWcrrfQosTfLh4bFKbwoOGkGDZAL6jQ4bZSrjbrpLjgBmSTl3xyaN4B_BFDYwTc4teGR4uFQJjjcoAX3cZUgOPAcR7tfdzY4kmWFMegGLTjYogZyWm40OPNmkmTeSjc4IM4_PuoiGzh3ecREh_4cOOMKBxTbUjQ4qc0E2blLIjgzsJs0hgo1OIG_BZ8wRzU4rEuC_xEnHjh1txOYygw3OEuNtA0vhh04g1iUznX9GDgIR0uE5qMxOFRRBjlcphc46O2YufWxJDiskiUIsC4MOI8fDvPtLSc45RlL6zfUKjgD1bvtprvnN7tqIETJRjE4JyaapAKwJDiaZICxLIAsOOjyyybx6L03dZyckO8dMDizE4MYVSQtOMB4oDHDdwg4LegyvmyAGDhlMZVrr8gpOBwtjusbSDI4RlmFhPkgKjjUKA85FqcuOM9vGZ1K8SI49d-SKQuSLDha2bcv4HoQOB1SvDXXVsM39tRMw82aKTjy6qcuzGY3OOk4h4N9pCk4aOaUu8OJNDja3ILY0CU4OMxeBucTXjU4PJrEzc9VLzhWVkQ14c43OA_0uef0k4s3WkUY9j8jKDhvsSB9-Z03OKQzlNEh2xU4C8QI1xUH0zcQr6e-KVs0OAjCEyHhnjQ4oP2_RpJw9jfmM4iwgFExOGJQyyWsli84HDENE_jSNDia0bmTeOQuOF0kGsBBmzI427aFJpJGOTgjAQv-bC3nNxCiRKfRyjQ4q8CEywfAKji3nRV16RA3OHyAm_NSKx444YjISnA_NDjccUnjbrY3OKXRhe3x3Sw4cVgUCdnlLzhvTThi7c0pONZlB7egZTg4fjnGYHceMDjYmM76YX4gOA_ZufSqQik4JwEnh8VgNzhURRire6AsOHwKRZzrCHg35W0yUDejLjg1q8UH5ho0OM3eRzRonhg4NeLINcDcgjdvnrAvzXYfOLweBEEY1BI4LnAbTH07ODiF0oSqEsgvOA4LkwtAHjc4hPi5I99AKTgNcrYOMeQhOBscBTn87wo4Dx2T8jizEDjKmgTHj_kgOLH0g_UITzk44RunZ8BoLThX_Dc8TCEqODRMJTkF-y844uW0TXuBIDhcyzH-zEQbOP7RoAJJEjc4vTTGkr2pNzhot4sp7UwYOOY-BYAw6xM4nmai4Q_nLjiLJTqdUVMjOEL7SHbolhg45nSVyHYdIjjVzBvo0TU1OPJNNTWDxio4djONbusEOTjr6M_WasMuOCWwyYeVOC84zwUR_xuFBjhA-U2rNxIiOBt5qLLn5C44jniFIkWEIjjoXTFNIgn-N4GVxifAEi04VbpA4rs8IjhprACLkjcIOBibzfMmozQ4w_qAMJAVXDdTTSUbhswlOO3XEYoCnR841vsVS88MLDiqZh3S3A0eOPW9IoTLiig4NteTypYxJTiRfgTDP8kxOGhhgWd5ijc4yQG8ewC4JzgJVw2bTb75Nz_-o8gUE483j5cIRpmSHzhhdEyv9l4TOBV6CRrlIy04geScTKyszTfPy8gtJ7onOGZCIRQw-xw4gm0R2J39NjgVIhHUEAAqOLLTDr0kQDM4Bw-0VUEOODj6VEn0Cgw3OCsDy8Hb8zM4dSkhTCpnNDi9sxWTPp4XOB8byaW5LTI4F6gVy-mDEjjv4jrA-GkgOLZ8RXHabyo4SuEgL8BINzgwpwjt13c3OMF9RYeB1jA4KgY2ooz3sQ0A",
+  "more_available": true,
+  "status": "ok"
+}

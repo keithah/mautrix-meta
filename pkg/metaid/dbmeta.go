@@ -112,6 +112,11 @@ type PortalMetadata struct {
 	ThreadType     table.ThreadType `json:"thread_type"`
 	WhatsAppServer string           `json:"whatsapp_server,omitempty"`
 
+	// Feed is set only on feed-mirror portals (the read-only rooms in the
+	// connector feed namespace). See pkg/feedconfig docs and the connector
+	// feed files; ordinary DM portals leave it nil.
+	Feed *FeedPortalMetadata `json:"feed,omitempty"`
+
 	// FBThreadKey is the original Facebook thread key for hybrid threads. The portal is keyed by the
 	// WhatsApp thread JID (the result of MapWhatsAppThreadKey), but some tasks (e.g. accepting a
 	// message request or deleting the legacy thread) need the original Facebook key instead.

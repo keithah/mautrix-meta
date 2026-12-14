@@ -1,0 +1,559 @@
+package connector
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
+	"maunium.net/go/mautrix/event"
+
+	"go.mau.fi/mautrix-meta/pkg/fbfeed"
+	"go.mau.fi/mautrix-meta/pkg/feedcore"
+	"go.mau.fi/mautrix-meta/pkg/feedmedia"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
+	"go.mau.fi/mautrix-meta/pkg/metaid"
+)
+
+// fbPostMessageID is the bridgev2 message id for a post in a feed portal.
+// feed/home keeps the bare post id; group portals are scoped so the same
+// post mirrored in two rooms does not collide ((portal, message) dedupe).
+func fbPostMessageID(portalID networkid.PortalID, postID string) networkid.MessageID {
+	if portalID == "feed/home" || portalID == "" {
+		return networkid.MessageID(postID)
+	}
+	return networkid.MessageID(string(portalID) + "/" + postID)
+}
+
+// fbCommentMessageID similarly scopes comments under their post's message id.
+func fbCommentMessageID(portalID networkid.PortalID, postMsgID networkid.MessageID, commentID string) networkid.MessageID {
+	return networkid.MessageID(string(postMsgID) + "#" + commentID)
+}
+
+// convertFBFeedPost builds the Matrix parts for one post: caption merges
+// onto the first media part, extra media follow as their own parts, and a
+// (profile) (link) line closes the caption (sh-twitter shape). Failed
+// downloads degrade to bare URL lines.
+func (m *MetaClient) convertFBFeedPost(ctx context.Context, portal *bridgev2.Portal, sender bridgev2.EventSender, post fbfeed.Post) *bridgev2.ConvertedMessage {
+	media := make([]feedmedia.Media, 0, len(post.MediaItems))
+	if len(post.MediaItems) > 0 {
+		for i, it := range post.MediaItems {
+			ext := ".jpg"
+			if it.Kind == "video" {
+				ext = ".mp4"
+			}
+			media = append(media, feedmedia.Media{
+				URL: it.URL, Kind: it.Kind, Width: it.Width, Height: it.Height,
+				DurationMS: it.DurationMS, ThumbnailURL: it.ThumbnailURL,
+				FileNameHint: fmt.Sprintf("%s-%d%s", post.PostID, i, ext),
+			})
+		}
+	} else {
+		for i, u := range post.ImageURLs {
+			media = append(media, feedmedia.Media{URL: u, Kind: "image", FileNameHint: fmt.Sprintf("%s-%d.jpg", post.PostID, i)})
+		}
+		for i, u := range post.VideoURLs {
+			media = append(media, feedmedia.Media{URL: u, Kind: "video", FileNameHint: fmt.Sprintf("%s-%d.mp4", post.PostID, i)})
+		}
+	}
+	caption := strings.TrimSpace(post.Text)
+	linkLine := fbFeedLinkLine(post)
+	plainLinkLine := ""
+	if post.AuthorURL != "" && post.Permalink != "" {
+		plainLinkLine = "(profile) " + post.AuthorURL + " (link) " + post.Permalink
+	} else if post.Permalink != "" {
+		plainLinkLine = "(link) " + post.Permalink
+	}
+	intent := m.Main.Bridge.Bot
+	parts := make([]*bridgev2.ConvertedMessagePart, len(media))
+	var fallbackURLs []string
+	var partsMu sync.Mutex
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+	for i, mm := range media {
+		wg.Add(1)
+		go func(slot int, mm feedmedia.Media) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			part, err := feedmedia.Part(ctx, intent, portal.MXID, mm, feedmedia.Options{})
+			if err != nil {
+				m.UserLogin.Log.Debug().Err(err).Str("media_url", mm.URL).Msg("FB feed media re-host failed; linking instead")
+				partsMu.Lock()
+				fallbackURLs = append(fallbackURLs, mm.URL)
+				partsMu.Unlock()
+				return
+			}
+			parts[slot] = part
+		}(i, mm)
+	}
+	wg.Wait()
+	ordered := parts[:0]
+	for _, part := range parts {
+		if part != nil {
+			ordered = append(ordered, part)
+		}
+	}
+	parts = ordered
+	if len(parts) == 0 {
+		var lines []string
+		if plainLinkLine != "" {
+			lines = append(lines, plainLinkLine)
+		}
+		if caption != "" {
+			lines = append(lines, caption)
+		}
+		lines = append(lines, fallbackURLs...)
+		body := strings.Join(lines, "\n")
+		if body == "" {
+			body = "(no media)"
+		}
+		content := &event.MessageEventContent{MsgType: event.MsgText, Body: body}
+		if linkLine != "" {
+			content.Format = event.FormatHTML
+			fb := linkLine
+			if caption != "" {
+				fb += "<br>" + event.TextToHTML(caption)
+			}
+			content.FormattedBody = fb
+		}
+		return &bridgev2.ConvertedMessage{
+			Parts: []*bridgev2.ConvertedMessagePart{{
+				ID:      networkid.PartID("text"),
+				Type:    event.EventMessage,
+				Content: content,
+			}},
+		}
+	}
+	// Stable part IDs: empty IDs collide in the message DB
+	// (UNIQUE constraint) and drop every part after the first.
+	for i, part := range parts {
+		if part.ID == "" {
+			part.ID = networkid.PartID(fmt.Sprintf("media-%d", i))
+		}
+	}
+	// Caption via MergeCaption (sh-twitter shape): media keeps
+	// FileName=filename, Body=caption text. Hand-setting Body with
+	// FileName="" gets wiped by EnsureHasHTML downstream.
+	var lines []string
+	if plainLinkLine != "" {
+		lines = append(lines, plainLinkLine)
+	}
+	if caption != "" {
+		lines = append(lines, caption)
+	}
+	lines = append(lines, fallbackURLs...)
+	textBody := strings.Join(lines, "\n")
+	if textBody != "" {
+		textContent := &event.MessageEventContent{MsgType: event.MsgText, Body: textBody}
+		if linkLine != "" {
+			textContent.Format = event.FormatHTML
+			fb := linkLine
+			if caption != "" {
+				fb += "<br>" + event.TextToHTML(caption)
+			}
+			textContent.FormattedBody = fb
+		}
+		textPart := &bridgev2.ConvertedMessagePart{
+			ID:      networkid.PartID("text"),
+			Type:    event.EventMessage,
+			Content: textContent,
+		}
+		parts[0] = bridgev2.MergeCaption(textPart, parts[0])
+	}
+	return &bridgev2.ConvertedMessage{Parts: parts}
+}
+
+// fbFeedLinkLine renders the "(profile) (link)" HTML line.
+func fbFeedLinkLine(post fbfeed.Post) string {
+	var parts []string
+	if post.AuthorURL != "" {
+		parts = append(parts, `<a href="`+html.EscapeString(post.AuthorURL)+`">(profile)</a>`)
+	}
+	if post.Permalink != "" {
+		parts = append(parts, `<a href="`+html.EscapeString(post.Permalink)+`">(link)</a>`)
+	}
+	return strings.Join(parts, " ")
+}
+
+// refreshFBGhostAvatarFromContacts fills a ghost's avatar from the
+// contact-info API. Group feed story actors have no profile_picture in
+// the payload, so this is the only source for most group authors.
+func (m *MetaClient) refreshFBGhostAvatarFromContacts(ctx context.Context, ghost *bridgev2.Ghost, authorID string) {
+	if m.Client == nil || authorID == "" {
+		return
+	}
+	// Throttle failed lookups: authors with no public picture would
+	// otherwise cost a contact API call on every post they make.
+	m.cookieSaveLock.Lock()
+	if m.lastContactAvatarTry == nil {
+		m.lastContactAvatarTry = make(map[string]time.Time)
+	}
+	if last, ok := m.lastContactAvatarTry[authorID]; ok && time.Since(last) < 24*time.Hour {
+		m.cookieSaveLock.Unlock()
+		return
+	}
+	m.lastContactAvatarTry[authorID] = time.Now()
+	m.cookieSaveLock.Unlock()
+	resp, err := m.Client.ExecuteTasks(ctx, &socket.GetContactsFullTask{
+		ContactID: parseFBID(authorID),
+	})
+	if err != nil {
+		m.UserLogin.Log.Debug().Err(err).Str("author_id", authorID).Msg("Contact avatar fetch failed")
+		return
+	}
+	if len(resp.LSDeleteThenInsertContact) == 0 {
+		return
+	}
+	info := m.wrapUserInfo(resp.LSDeleteThenInsertContact[0])
+	if info == nil || info.Avatar == nil || info.Avatar.ID == "" {
+		return
+	}
+	ghost.UpdateAvatar(ctx, info.Avatar)
+	if ghost.AvatarMXC != "" {
+		m.cookieSaveLock.Lock()
+		delete(m.lastContactAvatarTry, authorID)
+		m.cookieSaveLock.Unlock()
+	}
+}
+
+// convertFBFeedComment converts one comment (body + profile link line).
+
+// primeFBFeedGhost primes a feed author's ghost with the name/avatar
+// from the feed payload so messages show the real sender icon. It sets
+// them directly (UpdateName/UpdateAvatar) instead of UpdateInfo: an
+// UpdateInfo with a nil avatar marks the ghost as "avatar set" with no
+// avatar, after which bridgev2 never refetches and the author shows
+// initials forever.
+func (m *MetaClient) primeFBFeedGhost(ctx context.Context, authorID, name, avatarURL string) {
+	if authorID == "" || (name == "" && avatarURL == "") {
+		return
+	}
+	ghost, err := m.Main.Bridge.GetGhostByID(ctx, m.makeEventSender(parseFBID(authorID)).Sender)
+	if err != nil || ghost == nil {
+		return
+	}
+	if name != "" && (ghost.Name != name || !ghost.NameSet) {
+		ghost.UpdateName(ctx, name)
+	}
+	if avatarURL == "" && ghost.AvatarMXC == "" {
+		// Group-feed actor nodes carry no profile_picture at all
+		// (verified against a live capture), so fetch the profile
+		// through the contact-info API the DM path already uses.
+		m.refreshFBGhostAvatarFromContacts(ctx, ghost, authorID)
+		if ghost.AvatarMXC != "" {
+			return
+		}
+	}
+	// UpdateAvatar re-downloads whenever the MXC is still empty, so a
+	// transient failure here retries on the author's next post.
+	if avatarURL != "" && ghost.AvatarMXC == "" {
+		ghost.UpdateAvatar(ctx, &bridgev2.Avatar{
+			ID: networkid.AvatarID("feed:" + avatarURL),
+			Get: func(ctx context.Context) ([]byte, error) {
+				return mediadl.DownloadAvatar(ctx, avatarURL)
+			},
+		})
+	}
+}
+
+func (m *MetaClient) convertFBFeedComment(c fbfeed.Comment) *bridgev2.ConvertedMessage {
+	text := c.Text
+	if strings.TrimSpace(text) == "" {
+		text = "(no text)"
+	}
+	content := &event.MessageEventContent{
+		MsgType: event.MsgText,
+		Body:    text,
+	}
+	return &bridgev2.ConvertedMessage{
+		Parts: []*bridgev2.ConvertedMessagePart{{
+			ID:      networkid.PartID("text"),
+			Type:    event.EventMessage,
+			Content: content,
+		}},
+	}
+}
+
+func parseFBID(s string) int64 {
+	n, _ := strconv.ParseInt(s, 10, 64)
+	return n
+}
+
+// deliverFBPost queues one post (+ its comments thread) into the portal.
+func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal, fetcher *fbfeed.Fetcher, meta *metaid.FeedPortalMetadata, post fbfeed.Post) error {
+	m.primeFBFeedGhost(ctx, post.AuthorID, post.AuthorName, post.AuthorAvatarURL)
+	portalKey := portal.PortalKey
+	msgID := fbPostMessageID(portal.ID, post.PostID)
+	sender := m.makeEventSender(parseFBID(post.AuthorID))
+	converted := m.convertFBFeedPost(ctx, portal, sender, post)
+	evt := &simplevent.PreConvertedMessage{
+		EventMeta: simplevent.EventMeta{
+			Type:        bridgev2.RemoteEventMessage,
+			PortalKey:   portalKey,
+			Sender:      sender,
+			Timestamp:   post.CreationTime,
+			StreamOrder: post.CreationTime.UnixMilli(),
+		},
+		ID:   msgID,
+		Data: converted,
+	}
+	res := m.UserLogin.QueueRemoteEvent(evt)
+	if !res.Success {
+		return fmt.Errorf("queue post %s: %s", post.PostID, res.Error)
+	}
+	// Comments (best-effort at poll time; failures degrade to a later
+	// backfill rather than failing the post).
+	loc := "GROUP_PERMALINK"
+	if meta.Kind == metaid.FeedKindHome {
+		loc = "NEWSFEED_PERMALINK"
+	}
+	commentsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	comments, _, err := fetcher.FetchComments(commentsCtx, post.FeedbackID, loc, "")
+	if err != nil {
+		// A transient comment failure must not cost the post its thread
+		// for ever: the post is delivered now and the watermark moves
+		// past it, so this is the only attempt.
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+		comments, _, err = fetcher.FetchComments(commentsCtx, post.FeedbackID, loc, "")
+	}
+	cancel()
+	if err != nil {
+		m.UserLogin.Log.Warn().Err(err).Str("post_id", post.PostID).Msg("Failed to fetch comments for feed post")
+		return nil
+	}
+	if len(comments) > 30 {
+		comments = comments[:30]
+	}
+	byParent := map[string][]fbfeed.Comment{}
+	var tops []fbfeed.Comment
+	for _, c := range comments {
+		if c.ParentID == "" {
+			tops = append(tops, c)
+		} else {
+			byParent[c.ParentID] = append(byParent[c.ParentID], c)
+		}
+	}
+	// Inline replies arrive in the same page as their parent; they are
+	// flattened under the post root like the fetched depth-1 ones so a
+	// reply preview is never silently dropped.
+	deliverReply := func(r fbfeed.Comment) {
+		rid := fbCommentMessageID(portal.ID, msgID, r.ID)
+		replyConverted := m.convertFBFeedComment(r)
+		root := msgID
+		replyConverted.ThreadRoot = &root
+		m.UserLogin.QueueRemoteEvent(&simplevent.PreConvertedMessage{
+			EventMeta: simplevent.EventMeta{
+				Type:        bridgev2.RemoteEventMessage,
+				PortalKey:   portalKey,
+				Sender:      m.makeEventSender(parseFBID(r.AuthorID)),
+				Timestamp:   r.CreatedAt,
+				StreamOrder: r.CreatedAt.UnixMilli(),
+			},
+			ID:   rid,
+			Data: replyConverted,
+		})
+	}
+	for _, c := range tops {
+		cid := fbCommentMessageID(portal.ID, msgID, c.ID)
+		converted := m.convertFBFeedComment(c)
+		root := msgID
+		converted.ThreadRoot = &root
+		cevt := &simplevent.PreConvertedMessage{
+			EventMeta: simplevent.EventMeta{
+				Type:        bridgev2.RemoteEventMessage,
+				PortalKey:   portalKey,
+				Sender:      m.makeEventSender(parseFBID(c.AuthorID)),
+				Timestamp:   c.CreatedAt,
+				StreamOrder: c.CreatedAt.UnixMilli(),
+			},
+			ID:   cid,
+			Data: converted,
+		}
+		res := m.UserLogin.QueueRemoteEvent(cevt)
+		if !res.Success {
+			continue
+		}
+		for _, inline := range byParent[c.ID] {
+			deliverReply(inline)
+		}
+		// Depth-1 replies when the inline preview is incomplete.
+		if c.HasUnreadReplies(countReplies(comments, c.ID)) {
+			repliesCtx, repliesCancel := context.WithTimeout(ctx, 30*time.Second)
+			replies, _, rErr := fetcher.FetchReplies(repliesCtx, c.FeedbackID, c.ExpansionToken, loc, "")
+			repliesCancel()
+			if rErr != nil {
+				continue
+			}
+			// Flatten: depth-1 replies thread under the post in this room.
+			for _, r := range replies {
+				deliverReply(r)
+			}
+		}
+	}
+	return nil
+}
+
+func countReplies(comments []fbfeed.Comment, parentID string) int {
+	n := 0
+	for _, c := range comments {
+		if c.ParentID == parentID {
+			n++
+		}
+	}
+	return n
+}
+
+// pollFBFeedPortal runs one poll cycle for one feed portal.
+func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) error {
+	if meta.Disabled {
+		return nil
+	}
+	// Placement is asserted once per cycle by the poll loop; doing it
+	// here as well doubled the DB reads, the MuteRoom calls and the
+	// space-child checks for every group on every tick.
+	m.ensureMessagixClient()
+	if m.Client == nil || m.LoginMeta == nil || m.LoginMeta.Cookies == nil {
+		// Logged out (cookies cleared): skip quietly instead of
+		// dereferencing a nil client (panic crash-looped the bridge).
+		return nil
+	}
+	fetcher := m.fbFeedFetcher()
+	postsByKey := map[string]fbfeed.Post{}
+	fetch := func(cursor string) (feedcore.Page, error) {
+		var posts []fbfeed.Post
+		var pi fbfeed.PageInfo
+		var err error
+		if meta.Kind == metaid.FeedKindGroup {
+			posts, pi, err = fetcher.FetchGroupPage(ctx, meta.GroupID, cursor, 3)
+		} else {
+			posts, pi, err = fetcher.FetchHomePage(ctx, cursor, 5)
+		}
+		if err != nil {
+			return feedcore.Page{}, err
+		}
+		items := make([]feedcore.Item, 0, len(posts))
+		for _, post := range posts {
+			if meta.Kind == metaid.FeedKindHome && post.GroupID != "" {
+				// Group posts live in their own group rooms, never Home.
+				continue
+			}
+			items = append(items, feedcore.Item{Key: post.PostID, CreatedAt: post.CreationTime})
+			postsByKey[post.PostID] = post
+		}
+		return feedcore.Page{Items: items, EndCursor: pi.EndCursor, HasNext: pi.HasNextPage}, nil
+	}
+	startCursor, floorKey, floorMS := meta.ScanStart()
+	var wmTime time.Time
+	if floorMS > 0 {
+		wmTime = time.UnixMilli(floorMS)
+	}
+	res := feedcore.Collect(fetch, startCursor, floorKey, wmTime, 3)
+	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Msg("FB feed poll collected")
+	if res.Reason == feedcore.StopError {
+		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
+		// Do not keep retrying a resume cursor the server rejects: the
+		// next poll starts at the head again (delivered posts are
+		// deduped) instead of never seeing anything newer.
+		meta.CatchingUp = false
+		meta.NextCursor = ""
+		meta.CatchUpRounds = 0
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
+		_ = portal.Save(ctx)
+		return nil
+	}
+	meta.LastError = ""
+	meta.LastPolledMS = time.Now().UnixMilli()
+	if !res.Reason.Completed() {
+		// Record where this scan resumes from, together with the floor
+		// it filters against, *before* any per-post watermark write: a
+		// restart mid-delivery then resumes the same scan instead of
+		// jumping to the newest page and skipping the pages in between.
+		meta.CatchingUp = true
+		meta.NextCursor = res.ResumeCursor
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
+	}
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save feed state: %w", err)
+	}
+	delivered := 0
+	_, _, _, derr := feedcore.DeliverAll(res.Collected, func(it feedcore.Item) error {
+		post, ok := postsByKey[it.Key]
+		if !ok {
+			return fmt.Errorf("post %s missing from fetched pages", it.Key)
+		}
+		if err := m.deliverFBPost(ctx, portal, fetcher, meta, post); err != nil {
+			return err
+		}
+		delivered++
+		// The watermark only ever moves forward: during catch-up the
+		// delivered items are older than posts already bridged, so a
+		// blind assignment would walk it backwards.
+		if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
+			meta.LastPostID = it.Key
+			meta.LastPostTimeMS = ms
+		}
+		if err := portal.Save(ctx); err != nil {
+			return fmt.Errorf("save watermark after %s: %w", it.Key, err)
+		}
+		return nil
+	})
+	if derr != nil {
+		m.UserLogin.Log.Warn().Err(derr).Msg("FB feed delivery partially failed (watermark at last delivered item; next poll resumes)")
+	}
+	// Catch-up state is recorded only after delivery: a failed batch
+	// must not be marked complete, or the posts it never reached are
+	// skipped for good.
+	catchUpRounds := meta.CatchUpRounds
+	if derr == nil && !res.Reason.Completed() && res.Reason != feedcore.StopRepeatedCursor {
+		catchUpRounds++
+	}
+	switch {
+	case derr == nil && catchUpRounds > metaid.MaxCatchUpRounds:
+		// Give up on the backlog: newer posts must not wait behind a
+		// crawl of the whole wall.
+		meta.CatchingUp = false
+		meta.NextCursor = ""
+		meta.CatchUpRounds = 0
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
+		meta.LastError = "older posts were not mirrored (catch-up limit reached)"
+		m.UserLogin.Log.Info().Str("portal", string(portal.ID)).Msg("Feed catch-up stopped at the round limit")
+	case derr != nil:
+		meta.CatchingUp = true
+		// Re-walk from the top; the floor keeps older pages in scope
+		// and bridgev2 dedupes anything already delivered.
+		meta.NextCursor = ""
+		meta.CatchUpRounds = catchUpRounds
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
+	case res.Reason.Completed() || res.Reason == feedcore.StopRepeatedCursor:
+		// A cursor the server keeps returning cannot make progress;
+		// leaving it set would pin this room in catch-up for ever.
+		if res.Reason == feedcore.StopRepeatedCursor {
+			meta.LastError = "pagination cursor repeated; restarted from the newest page"
+			m.UserLogin.Log.Warn().Str("portal", string(portal.ID)).Msg("Feed pagination cursor repeated; resetting catch-up")
+		}
+		meta.CatchingUp = false
+		meta.NextCursor = ""
+		meta.CatchUpRounds = 0
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
+	default:
+		meta.CatchingUp = true
+		meta.NextCursor = res.ResumeCursor
+		meta.CatchUpRounds = catchUpRounds
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
+	}
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save catch-up state: %w", err)
+	}
+	return nil
+}

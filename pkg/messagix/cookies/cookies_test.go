@@ -68,3 +68,67 @@ func TestCookiesConcurrentWWWClaim(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestCookiesUserAgentRoundTrip(t *testing.T) {
+	c := &Cookies{}
+	c.UpdateValues(map[MetaCookieName]string{FBCookieXS: "xsval", FBCookieCUser: "42", MetaCookieDatr: "datrval"})
+	c.SetUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36")
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2 := &Cookies{}
+	if err := json.Unmarshal(data, c2); err != nil {
+		t.Fatal(err)
+	}
+	if got := c2.GetUserAgent(); got != c.GetUserAgent() {
+		t.Fatalf("user agent lost in round-trip: %q", got)
+	}
+	if got := c2.Get(FBCookieXS); got != "xsval" {
+		t.Fatalf("cookie value lost: %q", got)
+	}
+	// Legacy bare-map shape still loads.
+	c3 := &Cookies{}
+	if err := json.Unmarshal([]byte(`{"xs":"legacy"}`), c3); err != nil {
+		t.Fatal(err)
+	}
+	if got := c3.Get(FBCookieXS); got != "legacy" {
+		t.Fatalf("legacy cookie load: %q", got)
+	}
+	if got := c3.GetUserAgent(); got != "" {
+		t.Fatalf("legacy jar must have empty UA, got %q", got)
+	}
+	// Identity derives from the stored UA.
+	id := c2.Identity()
+	if id.SecCHPlatform != `"macOS"` {
+		t.Fatalf("identity platform = %s, want macOS", id.SecCHPlatform)
+	}
+}
+
+// TestCookiesUserAgentOnlyJar: a jar that recorded an identity but no
+// cookies must decode to an empty (non-nil) set — Set used to panic on a
+// nil map — and must never invent a cookie named "user_agent".
+func TestCookiesUserAgentOnlyJar(t *testing.T) {
+	c := &Cookies{}
+	if err := json.Unmarshal([]byte(`{"user_agent":"Mozilla/5.0 (Macintosh) Chrome/151.0.0.0"}`), c); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.GetUserAgent(); got == "" {
+		t.Fatal("user agent lost")
+	}
+	if names := c.GetNames(); len(names) != 0 {
+		t.Fatalf("expected no cookies, got %v", names)
+	}
+	c.Set(MetaCookieDatr, "later") // must not panic on a nil map
+	if got := c.Get(MetaCookieDatr); got != "later" {
+		t.Fatalf("Set after identity-only load: %q", got)
+	}
+	// And an empty object stays an empty set.
+	empty := &Cookies{}
+	if err := json.Unmarshal([]byte(`{}`), empty); err != nil {
+		t.Fatal(err)
+	}
+	if names := empty.GetNames(); len(names) != 0 {
+		t.Fatalf("empty jar got %v", names)
+	}
+}

@@ -31,7 +31,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
-	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
 func (c *Client) PrepareE2EEClient() (*whatsmeow.Client, error) {
@@ -42,8 +41,9 @@ func (c *Client) PrepareE2EEClient() (*whatsmeow.Client, error) {
 	}
 	e2eeClient := whatsmeow.NewClient(c.device, waLog.Zerolog(c.Logger.With().Str("component", "whatsmeow").Logger()))
 	e2eeClient.GetClientPayload = c.getClientPayload
+	identity := c.BrowserIdentity()
 	e2eeClient.MessengerConfig = &whatsmeow.MessengerConfig{
-		UserAgent:    useragent.UserAgent,
+		UserAgent:    identity.UserAgent,
 		BaseURL:      c.GetEndpoint("base_url"),
 		WebsocketURL: c.GetEndpoint("e2ee_ws_url"),
 	}
@@ -124,7 +124,7 @@ func (c *Client) getClientPayload() *waWa6.ClientPayload {
 	return &waWa6.ClientPayload{
 		Device:      proto.Uint32(uint32(dev.ID.Device)),
 		FbCat:       []byte(cfgs.BrowserConfigTable.MessengerWebInitData.CryptoAuthToken.EncryptedSerializedCat),
-		FbUserAgent: []byte(useragent.UserAgent),
+		FbUserAgent: []byte(c.BrowserIdentity().UserAgent),
 		Product:     waWa6.ClientPayload_MESSENGER.Enum(),
 		Username:    proto.Uint64(userID),
 
@@ -133,7 +133,7 @@ func (c *Client) getClientPayload() *waWa6.ClientPayload {
 		Passive:       proto.Bool(false),
 		Pull:          proto.Bool(true),
 		UserAgent: &waWa6.ClientPayload_UserAgent{
-			Device: proto.String(useragent.BrowserName),
+			Device: proto.String(c.BrowserIdentity().BrowserName),
 			AppVersion: &waWa6.ClientPayload_UserAgent_AppVersion{
 				Primary:   proto.Uint32(302),
 				Secondary: proto.Uint32(0),
@@ -142,7 +142,7 @@ func (c *Client) getClientPayload() *waWa6.ClientPayload {
 			LocaleCountryIso31661Alpha2: proto.String("en"),
 			LocaleLanguageIso6391:       proto.String("en"),
 			//Hardware:                    proto.String("Linux"),
-			Manufacturer:  proto.String(useragent.OSName),
+			Manufacturer:  proto.String(c.BrowserIdentity().OSName),
 			Mcc:           proto.String("000"),
 			Mnc:           proto.String("000"),
 			OsBuildNumber: proto.String(""),
