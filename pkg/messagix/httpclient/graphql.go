@@ -194,6 +194,13 @@ func (c *HTTPClient) MakeGraphQLRequest(ctx context.Context, name string, variab
 	if !ok {
 		return nil, nil, fmt.Errorf("could not find graphql doc by the name of: %s", name)
 	}
+	return c.MakeGraphQLRequestWithDoc(ctx, name, graphQLDoc, variables)
+}
+
+// MakeGraphQLRequestWithDoc is MakeGraphQLRequest with an explicit doc, so
+// callers can override a rotated doc_id without mutating the global docs map
+// (which is read concurrently).
+func (c *HTTPClient) MakeGraphQLRequestWithDoc(ctx context.Context, name string, graphQLDoc graphql.GraphQLDoc, variables interface{}) (*http.Response, []byte, error) {
 
 	vBytes, err := json.Marshal(variables)
 	if err != nil {

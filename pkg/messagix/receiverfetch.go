@@ -14,7 +14,6 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
 	"go.mau.fi/mautrix-meta/pkg/messagix/receiverfetch"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
-	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
 const receiverFetchProjectName = "LS_MediaReceiverFetch"
@@ -249,7 +248,7 @@ func (c *Client) FetchReceiverFetchMedia(ctx context.Context, receiverFetchID st
 		}
 		_, response, err := c.http.MakeRequest(ctx, "https://meta-ohttp-relay-prod.fastly-edge.com/", http.MethodPost, http.Header{
 			"Content-Type": {"message/ohttp-req"},
-			"User-Agent":   {useragent.UserAgent},
+			"User-Agent":   {c.BrowserIdentity().UserAgent},
 			"Origin":       {c.GetEndpoint("base_url")},
 		}, encapsulated, types.NONE)
 		if err != nil {

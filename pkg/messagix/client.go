@@ -24,6 +24,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
 var ErrClientIsNil = whatsmeow.ErrClientIsNil
@@ -100,6 +101,9 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 		GetCookies: func() string {
 			return cli.GetCookies().String()
 		},
+		GetUserAgent: func() string {
+			return cli.GetCookies().GetUserAgent()
+		},
 		OnConnect: cli.onSocketConnect,
 		Origin:    cli.GetEndpoint("base_url"),
 		WSURL:     cli.GetEndpoint("dgw_lightspeed"),
@@ -110,6 +114,15 @@ func NewClient(cookies *cookies.Cookies, logger zerolog.Logger, cfg *Config) *Cl
 	})
 
 	return cli
+}
+
+// BrowserIdentity derives the consistent browser fingerprint for this
+// login's cookies (login-time UA, or the compile-time default).
+func (c *Client) BrowserIdentity() useragent.BrowserIdentity {
+	if c == nil || c.cookies == nil {
+		return useragent.DefaultIdentity()
+	}
+	return c.cookies.Identity()
 }
 
 func (c *Client) GetCookies() *cookies.Cookies {

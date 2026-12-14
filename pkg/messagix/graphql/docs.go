@@ -294,6 +294,45 @@ var GraphQLDocs = map[string]GraphQLDoc{
 		FriendlyName: "IGDBlockUserDialogOffMsysUnblockMutation",
 		EndpointName: "graphql_query",
 	},
+	// Facebook feed queries (experimental, rotatable doc_ids).
+	// Live values captured from browser traffic 2026-10 (ListeningKit):
+	// GroupsComet doc_ids seen rotating (26577462205242925, 28356402754042733,
+	// 28691921240463205, 28956948070566246) — override via feed config.
+	"GroupsCometFeedRegularStoriesPaginationQuery": {
+		DocID:        "28691921240463205",
+		FriendlyName: "GroupsCometFeedRegularStoriesPaginationQuery",
+	},
+	"CometNewsFeedPaginationQuery": {
+		DocID:        "28707202452242216",
+		FriendlyName: "CometNewsFeedPaginationQuery",
+	},
+	"CometModernHomeFeedQuery": {
+		DocID:        "29152597714334312",
+		FriendlyName: "CometModernHomeFeedQuery",
+	},
+	// Group discovery (to resolve a wall to probe / `feed group enable`).
+	"GroupsLeftRailYourGroupsPaginatedQuery": {
+		DocID:        "9658982227546884",
+		FriendlyName: "GroupsLeftRailYourGroupsPaginatedQuery",
+	},
+	"GroupsCometAllJoinedGroupsSectionPaginationQuery": {
+		DocID:        "9974006939348139",
+		FriendlyName: "GroupsCometAllJoinedGroupsSectionPaginationQuery",
+	},
+	// P2 comments (CommentListComponentsRootQuery seen 2026-10; doc_ids rotate
+	// like the feed ones — override via feed.comments_doc_id).
+	"CommentListComponentsRootQuery": {
+		DocID:        "29409681848615704",
+		FriendlyName: "CommentListComponentsRootQuery",
+	},
+	"CommentsListComponentsPaginationQuery": {
+		DocID:        "29265821953021786",
+		FriendlyName: "CommentsListComponentsPaginationQuery",
+	},
+	"Depth1CommentsListPaginationQuery": {
+		DocID:        "26570577339199586",
+		FriendlyName: "Depth1CommentsListPaginationQuery",
+	},
 }
 
 type IGDeleteThreadGraphQLRequestPayload struct {
