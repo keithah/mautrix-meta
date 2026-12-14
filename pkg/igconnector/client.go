@@ -72,6 +72,7 @@ type IGClient struct {
 	webPushCandidates     *exsync.Set[networkid.PortalID]
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
 	feedPollerStarted     atomic.Bool
+	feedPollerCancel      atomic.Pointer[context.CancelFunc]
 	feedPollLocks         sync.Map // portal id -> *sync.Mutex
 	accountStateRechecks  atomic.Int32
 	lastFullReconnect     time.Time
@@ -397,6 +398,11 @@ func (ic *IGClient) connectWithMailbox(ctx, retryCtx context.Context, currentUse
 }
 
 func (ic *IGClient) Disconnect() {
+	if cancel := ic.feedPollerCancel.Swap(nil); cancel != nil && *cancel != nil {
+		(*cancel)()
+	}
+	// The client is rebuilt on relink; allow a fresh poller then.
+	ic.feedPollerStarted.Store(false)
 	ic.cancelPeriodicReconnect()
 	ic.permanentErrored.Store(false)
 	if stopConnectAttempt := ic.stopConnectAttempt.Swap(nil); stopConnectAttempt != nil {

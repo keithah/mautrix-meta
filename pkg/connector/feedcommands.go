@@ -39,7 +39,10 @@ func fnFeed(ce *commands.Event) {
 	if len(ce.Args) > 0 {
 		sub = strings.ToLower(ce.Args[0])
 	}
-	rest := ce.Args[1:]
+	var rest []string
+	if len(ce.Args) > 1 {
+		rest = ce.Args[1:]
+	}
 	switch sub {
 	case "home":
 		fnFeedHome(ce)
@@ -168,6 +171,11 @@ func fnFeedGroupAll(ce *commands.Event, cli *MetaClient) {
 		return
 	}
 	var b strings.Builder
+	type toPoll struct {
+		portal *bridgev2.Portal
+		meta   *metaid.FeedPortalMetadata
+	}
+	var pending []toPoll
 	fmt.Fprintf(&b, "FB group rooms (%d groups):\n", len(groups))
 	for _, g := range groups {
 		portal, _, err := cli.ensureFeedPortal(ce.Ctx, metaid.FeedKindGroup, g.ID, g.Name)
@@ -181,12 +189,31 @@ func fnFeedGroupAll(ce *commands.Event, cli *MetaClient) {
 			room = "(room pending)"
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", g.Name, room)
-		meta := portal.Metadata.(*metaid.PortalMetadata)
-		if meta.Feed != nil && !meta.Feed.Disabled {
-			go cli.pollFBFeedPortalLogged(ce.Ctx, portal, meta.Feed)
+		pmeta := portal.Metadata.(*metaid.PortalMetadata)
+		if pmeta.Feed != nil && !pmeta.Feed.Disabled {
+			pending = append(pending, toPoll{portal: portal, meta: pmeta.Feed})
 		}
 	}
 	ce.Reply(b.String())
+	if len(pending) == 0 {
+		return
+	}
+	// One goroutine walks the new rooms with the same gap the poll loop
+	// uses: a room per group must not become one burst of GraphQL walls,
+	// which is the pattern that looks least like a human session.
+	go func() {
+		ctx := context.WithoutCancel(ce.Ctx)
+		for i, item := range pending {
+			if i > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(20 * time.Second):
+				}
+			}
+			cli.pollFBFeedPortalLogged(ctx, item.portal, item.meta)
+		}
+	}()
 }
 
 func fnFeedGroups(ce *commands.Event) {
@@ -281,10 +308,14 @@ func groupIDFromArg(arg string) string {
 	return gid
 }
 
-// resolveFeedGroupPortal finds the feed-group portal for an id arg.
-// Empty gid means "the room this command ran in".
+// resolveFeedGroupPortal finds an existing feed-group portal for an id
+// arg. It never creates one: a typo would otherwise leave an empty room
+// row behind (feed group <id> is what creates rooms).
 func (m *MetaClient) resolveFeedGroupPortal(ctx context.Context, gid string) (*bridgev2.Portal, *metaid.FeedPortalMetadata, error) {
 	key := networkid.PortalKey{ID: metaid.FeedPortalID(metaid.FeedKindGroup, gid), Receiver: m.UserLogin.ID}
+	if _, err := m.Main.Bridge.DB.Portal.GetByKey(ctx, key); err != nil {
+		return nil, nil, fmt.Errorf("no feed room for group %s (create it with !fb feed group %s)", gid, gid)
+	}
 	portal, err := m.Main.Bridge.GetPortalByKey(ctx, key)
 	if err != nil {
 		return nil, nil, err

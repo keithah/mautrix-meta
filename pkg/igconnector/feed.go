@@ -37,8 +37,8 @@ var cmdFeed = &commands.FullHandler{
 	Aliases: []string{"feeds"},
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionChats,
-		Description: "Manage the chronological IG Following feed room. Subcommands: `feed home`, `feed status`, `feed toggle`.",
-		Args:        "[home|status|toggle] ...",
+		Description: "Manage the chronological IG Following feed room. Subcommands: `feed home`, `feed status`, `feed toggle`, `feed reset` (delete and rebuild the room).",
+		Args:        "[home|status|toggle|reset] ...",
 	},
 	RequiresLogin: true,
 }
@@ -57,11 +57,12 @@ func (ic *IGClient) igFeedChatInfo() *bridgev2.ChatInfo {
 		})
 	}
 	return &bridgev2.ChatInfo{
-		Name:           &name,
-		Avatar:         icon,
-		Topic:          &topic,
-		Type:           &roomType,
-		CanBackfill:    true,
+		Name:   &name,
+		Avatar: icon,
+		Topic:  &topic,
+		Type:   &roomType,
+		// No history fetch exists behind an IG feed portal.
+		CanBackfill:    false,
 		MessageRequest: ptr.Ptr(false),
 		Members: &bridgev2.ChatMemberList{
 			IsFull:           false,
@@ -117,13 +118,18 @@ func (ic *IGClient) ensureIGFeedPortal(ctx context.Context) (*bridgev2.Portal, *
 // follow as their own parts, and (profile)/(link) lines close the
 // caption. Failed downloads degrade to bare URL lines on a text part.
 func (ic *IGClient) convertIGFeedPost(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, post igfeed.Post) *bridgev2.ConvertedMessage {
-	// A video post carries its poster as the best image candidate:
-	// deliver the video once (poster ignored), matching FB.
+	// A single-video post carries its poster as the best image
+	// candidate: deliver the video once and drop that poster. A
+	// carousel (media_type 8) legitimately holds videos *and* images,
+	// so its images are kept.
+	singleVideo := post.MediaType == 2
 	var videoURL *igfeed.MediaURL
-	for i := range post.MediaURLs {
-		if post.MediaURLs[i].Kind == "video" && post.MediaURLs[i].URL != "" {
-			videoURL = &post.MediaURLs[i]
-			break
+	if singleVideo {
+		for i := range post.MediaURLs {
+			if post.MediaURLs[i].Kind == "video" && post.MediaURLs[i].URL != "" {
+				videoURL = &post.MediaURLs[i]
+				break
+			}
 		}
 	}
 	media := make([]feedmedia.Media, 0, len(post.MediaURLs))
@@ -441,25 +447,12 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 		}
 		return feedcore.Page{Items: items, EndCursor: next, HasNext: more}, nil
 	}
-	catchingUp := meta.CatchingUp
-	startCursor := ""
-	if catchingUp {
-		startCursor = meta.NextCursor
-	}
-	// While catching up, filter against the watermark as it was when
-	// catch-up began: the pages still to walk are older than the
-	// watermark delivery advances, so the live value would mark every
-	// one of them as already delivered.
-	filterKey, filterMS := meta.LastPostID, meta.LastPostTimeMS
-	if catchingUp && meta.CatchUpFloorID != "" {
-		filterKey, filterMS = meta.CatchUpFloorID, meta.CatchUpFloorMS
-	}
-	floorKey, floorMS := filterKey, filterMS
+	startCursor, floorKey, floorMS := meta.ScanStart()
 	var wmTime time.Time
-	if filterMS > 0 {
-		wmTime = time.UnixMilli(filterMS)
+	if floorMS > 0 {
+		wmTime = time.UnixMilli(floorMS)
 	}
-	res := feedcore.Collect(fetch, startCursor, filterKey, wmTime, 3)
+	res := feedcore.Collect(fetch, startCursor, floorKey, wmTime, 3)
 	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", ic.Client.HasNativeSession()).Msg("IG feed poll collected")
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
@@ -500,15 +493,15 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 	case derr != nil:
 		meta.CatchingUp = true
 		meta.NextCursor = ""
-		meta.CatchUpFloorID, meta.CatchUpFloorMS = floorKey, floorMS
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
 	case res.Reason.Completed():
 		meta.CatchingUp = false
 		meta.NextCursor = ""
-		meta.CatchUpFloorID, meta.CatchUpFloorMS = "", 0
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
 	default:
 		meta.CatchingUp = true
 		meta.NextCursor = res.ResumeCursor
-		meta.CatchUpFloorID, meta.CatchUpFloorMS = floorKey, floorMS
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
 	}
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save catch-up state: %w", err)
@@ -543,11 +536,16 @@ func (ic *IGClient) startIGFeedPoller(ctx context.Context) {
 	if !ic.Main.Config.Feed.Enabled {
 		return
 	}
-	// Connect's ctx is cancelled when the login disconnects/reconnects;
-	// detach so the ticker survives reconnects (polls no-op while logged
-	// out via the native-session gate).
-	runCtx := context.WithoutCancel(ctx)
+	// Detach from Connect's ctx (cancelled on every reconnect) but keep
+	// our own cancel, so Disconnect stops the ticker instead of leaving
+	// one per relink running against a stale client.
+	if old := ic.feedPollerCancel.Swap(nil); old != nil && *old != nil {
+		(*old)()
+	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	ic.feedPollerCancel.Store(&cancel)
 	go func() {
+		defer cancel()
 		// First poll immediately so a fresh deploy/room shows content
 		// without waiting a full interval.
 		ic.pollAllIGFeedPortals(runCtx)

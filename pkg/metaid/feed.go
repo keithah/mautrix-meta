@@ -46,6 +46,9 @@ type FeedPortalMetadata struct {
 	// live watermark every one of them looks already seen.
 	CatchUpFloorID string `json:"catchup_floor_id,omitempty"`
 	CatchUpFloorMS int64  `json:"catchup_floor_ms,omitempty"`
+	// CatchUpFloorSet distinguishes a floor of "nothing bridged yet"
+	// (empty id, zero time) from "no floor recorded".
+	CatchUpFloorSet bool `json:"catchup_floor_set,omitempty"`
 	// Archived records that this room has been moved out of the Beeper
 	// inbox, so placement only un-archives on a real transition.
 	Archived bool `json:"archived,omitempty"`
@@ -56,11 +59,14 @@ type FeedPortalMetadata struct {
 	LastPolledMS int64 `json:"last_polled_ms,omitempty"`
 
 	// PlacementOverride is set by !fb feed inbox/space and wins over
-	// feed.group_inbox_ids: "inbox" puts the room in the main inbox
-	// (space-child of the personal-filtering space, unmuted);
-	// "space" keeps it out of the inbox (no space-child, muted by
-	// default). Empty = follow config.
+	// feed.group_inbox_ids. "
+	// inbox" = in the main inbox: space-child of the personal-filtering
+	// space, unmuted, un-archived. "space" = in the FB space but out of
+	// the inbox: archived and muted by default. Empty = follow config.
 	PlacementOverride string `json:"placement_override,omitempty"`
+	// PlacementInit records that the initial archive/un-archive has run,
+	// so rooms archived by an earlier build are repaired exactly once.
+	PlacementInit bool `json:"placement_init,omitempty"`
 }
 
 // FeedPortalID builds the portal ID for a feed portal.
@@ -88,4 +94,24 @@ func ParseFeedPortal(id networkid.PortalID) (kind, sub string, ok bool) {
 		return FeedKindGroup, s[len(gp):], true
 	}
 	return "", "", false
+}
+
+// ScanStart picks the cursor to resume from and the watermark to filter
+// against for one feed scan. While catching up, both come from the state
+// recorded when catch-up began: the pages still to walk are older than the
+// watermark that delivery advances, so filtering against the live value
+// would treat every one of them as already delivered. A floor of "nothing
+// bridged yet" is recorded explicitly (CatchUpFloorSet) so it is not
+// mistaken for a missing floor.
+func (m *FeedPortalMetadata) ScanStart() (cursor, floorKey string, floorMS int64) {
+	if m == nil || !m.CatchingUp {
+		if m == nil {
+			return "", "", 0
+		}
+		return "", m.LastPostID, m.LastPostTimeMS
+	}
+	if m.CatchUpFloorSet {
+		return m.NextCursor, m.CatchUpFloorID, m.CatchUpFloorMS
+	}
+	return m.NextCursor, m.LastPostID, m.LastPostTimeMS
 }

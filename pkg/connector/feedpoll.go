@@ -409,9 +409,9 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	if meta.Disabled {
 		return nil
 	}
-	if meta.Kind == metaid.FeedKindGroup {
-		m.assertFeedGroupPlacement(ctx, portal, meta)
-	}
+	// Placement is asserted once per cycle by the poll loop; doing it
+	// here as well doubled the DB reads, the MuteRoom calls and the
+	// space-child checks for every group on every tick.
 	m.ensureMessagixClient()
 	if m.Client == nil || m.LoginMeta == nil || m.LoginMeta.Cookies == nil {
 		// Logged out (cookies cleared): skip quietly instead of
@@ -443,25 +443,12 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		}
 		return feedcore.Page{Items: items, EndCursor: pi.EndCursor, HasNext: pi.HasNextPage}, nil
 	}
-	catchingUp := meta.CatchingUp
-	startCursor := ""
-	if catchingUp {
-		startCursor = meta.NextCursor
-	}
-	// While catching up, filter against the watermark as it was when
-	// catch-up began. The pages still to walk are older than the
-	// watermark delivery advances, so filtering against the live value
-	// would treat every one of them as already delivered.
-	filterKey, filterMS := meta.LastPostID, meta.LastPostTimeMS
-	if catchingUp && meta.CatchUpFloorID != "" {
-		filterKey, filterMS = meta.CatchUpFloorID, meta.CatchUpFloorMS
-	}
-	floorKey, floorMS := filterKey, filterMS
+	startCursor, floorKey, floorMS := meta.ScanStart()
 	var wmTime time.Time
-	if filterMS > 0 {
-		wmTime = time.UnixMilli(filterMS)
+	if floorMS > 0 {
+		wmTime = time.UnixMilli(floorMS)
 	}
-	res := feedcore.Collect(fetch, startCursor, filterKey, wmTime, 3)
+	res := feedcore.Collect(fetch, startCursor, floorKey, wmTime, 3)
 	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Msg("FB feed poll collected")
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
@@ -507,15 +494,15 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		// Re-walk from the top; the floor keeps older pages in scope
 		// and bridgev2 dedupes anything already delivered.
 		meta.NextCursor = ""
-		meta.CatchUpFloorID, meta.CatchUpFloorMS = floorKey, floorMS
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
 	case res.Reason.Completed():
 		meta.CatchingUp = false
 		meta.NextCursor = ""
-		meta.CatchUpFloorID, meta.CatchUpFloorMS = "", 0
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
 	default:
 		meta.CatchingUp = true
 		meta.NextCursor = res.ResumeCursor
-		meta.CatchUpFloorID, meta.CatchUpFloorMS = floorKey, floorMS
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
 	}
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save catch-up state: %w", err)

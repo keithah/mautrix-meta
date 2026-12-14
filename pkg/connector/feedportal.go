@@ -225,19 +225,22 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 		changed = true
 	}
 	if inInbox {
-		if up.MutedUntil.After(time.Now()) {
-			// Inbox groups must not stay muted: clear any forced mute.
+		// Clear only the mute this bridge applied itself; a mute the user
+		// set is theirs to keep.
+		if up.MutedUntil.Equal(event.MutedForever) {
 			up.MutedUntil = bridgev2.Unmuted
 			changed = true
 			if dp := m.UserLogin.User.DoublePuppet(ctx); dp != nil && portal.MXID != "" {
 				_ = dp.MuteRoom(ctx, portal.MXID, bridgev2.Unmuted)
 			}
 		}
-		// Only on a real transition: MarkUnread would otherwise mark
-		// the room unread on every poll.
-		if meta.Archived {
+		// Un-archive on a real transition, and once for rooms archived by
+		// an earlier build (which never recorded the flag). Repeating it
+		// every poll would keep the room permanently unread.
+		if meta.Archived || !meta.PlacementInit {
 			m.unarchiveFeedGroup(ctx, portal)
 			meta.Archived = false
+			meta.PlacementInit = true
 			metaChanged = true
 		}
 	} else {
@@ -254,8 +257,9 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 		// Out of the inbox: archive (Beeper's own inbox control). A new
 		// message un-archives a chat, so this repeats every poll.
 		m.archiveFeedGroup(ctx, portal)
-		if !meta.Archived {
+		if !meta.Archived || !meta.PlacementInit {
 			meta.Archived = true
+			meta.PlacementInit = true
 			metaChanged = true
 		}
 	}

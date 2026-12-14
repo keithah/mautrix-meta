@@ -695,6 +695,9 @@ func (m *MetaClient) Disconnect() {
 	if cancel := m.feedPollerCancel.Swap(nil); cancel != nil && *cancel != nil {
 		(*cancel)()
 	}
+	// Allow the next Connect to start a poller: the client is rebuilt on
+	// relink, and leaving this set would silence the feed for good.
+	m.feedPollerStarted.Store(false)
 	state := m.disconnect(true)
 	if !m.initialTableHandled.Load() {
 		if state != nil {
