@@ -392,7 +392,7 @@ func (ic *IGClient) waitForIGDelivery(ctx context.Context, portal *bridgev2.Port
 // deliverIGPost queues one post (+ comments thread) into the portal
 // and reports whether the post's own parts landed. Stories pass
 // fetchComments=false (story items expose no comment surface here).
-func (ic *IGClient) deliverIGPost(ctx context.Context, portal *bridgev2.Portal, post igfeed.Post, fetchComments bool) (bool, error) {
+func (ic *IGClient) deliverIGPost(ctx context.Context, cli *instameow.Client, portal *bridgev2.Portal, post igfeed.Post, fetchComments bool) (bool, error) {
 	ic.primeFeedGhost(ctx, parseIGID(post.AuthorID), post.AuthorName, post.AuthorAvatarURL)
 	portalKey := portal.PortalKey
 	msgID := igFeedMessageID(portal.ID, post.ID)
@@ -417,7 +417,8 @@ func (ic *IGClient) deliverIGPost(ctx context.Context, portal *bridgev2.Portal, 
 	if !fetchComments {
 		return confirmed, nil
 	}
-	cli := ic.Client
+	// Use the client captured at cycle start (pollIGFeedPortal owns
+	// it): rereading ic.Client here races Disconnect's nil assignment.
 	if cli == nil || !cli.HasNativeSession() {
 		return confirmed, nil
 	}
@@ -532,7 +533,7 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 		if !ok {
 			return fmt.Errorf("post %s missing from fetched pages", it.Key)
 		}
-		confirmed, err := ic.deliverIGPost(ctx, portal, post, true)
+		confirmed, err := ic.deliverIGPost(ctx, cli, portal, post, true)
 		if err != nil {
 			return err
 		}
@@ -565,7 +566,6 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 		return nil
 	}
 	meta.LastError = ""
-	meta.LastPolledMS = time.Now().UnixMilli()
 	advanceCursor := !res.Reason.Completed()
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save feed state: %w", err)
@@ -576,6 +576,9 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 	}
 	// Advance the resume cursor only now that the batch delivered: a
 	// restart before this point resumes the same scan.
+	if derr == nil {
+		meta.LastPolledMS = time.Now().UnixMilli()
+	}
 	if derr == nil && advanceCursor {
 		meta.CatchingUp = true
 		meta.NextCursor = res.ResumeCursor
@@ -672,7 +675,7 @@ func (ic *IGClient) pollIGForYouPortal(ctx context.Context, portal *bridgev2.Por
 		if !ok {
 			return fmt.Errorf("post %s missing from ranked page", it.Key)
 		}
-		confirmed, err := ic.deliverIGPost(ctx, portal, post, true)
+		confirmed, err := ic.deliverIGPost(ctx, cli, portal, post, true)
 		if err != nil {
 			return err
 		}
@@ -718,16 +721,17 @@ func (ic *IGClient) startIGFeedPoller(ctx context.Context) {
 	if !ic.Main.Config.Feed.Enabled {
 		return
 	}
-	// Detach from Connect's ctx (cancelled on every reconnect) but keep
-	// our own cancel, so Disconnect stops the ticker instead of leaving
-	// one per relink running against a stale client.
-	if old := ic.feedPollerCancel.Swap(nil); old != nil && *old != nil {
-		(*old)()
-	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	ic.feedPollerCancel.Store(&cancel)
+	// Connect created this run's context synchronously and stored its
+	// cancel/done channels. Use it directly: re-detaching with
+	// WithoutCancel would sever Disconnect's cancellation.
+	runCtx := ctx
+	donePtr := ic.feedPollerDone.Load()
 	go func() {
-		defer cancel()
+		defer func() {
+			if donePtr != nil {
+				close(*donePtr)
+			}
+		}()
 		// Auto-create For You/Stories rooms (idempotent) so they
 		// exist without a manual command.
 		for _, kind := range []string{metaid.FeedKindForYou, metaid.FeedKindStories} {
@@ -778,6 +782,25 @@ func (ic *IGClient) pollAllIGFeedPortals(ctx context.Context) {
 			continue
 		}
 		ic.pollIGFeedPortalLogged(ctx, portal, pmeta.Feed)
+	}
+}
+
+// stopIGFeedPoller cancels the feed poller and waits (bounded) for its
+// goroutine to exit before Disconnect nils the client, so an in-flight
+// cycle cannot observe a half-torn-down client.
+func (ic *IGClient) stopIGFeedPoller() {
+	cancel := ic.feedPollerCancel.Swap(nil)
+	done := ic.feedPollerDone.Swap(nil)
+	ic.feedPollerCtx.Store(nil)
+	if cancel != nil && *cancel != nil {
+		(*cancel)()
+	}
+	if done != nil && *done != nil {
+		select {
+		case <-*done:
+		case <-time.After(30 * time.Second):
+			ic.UserLogin.Log.Warn().Msg("IG feed poller did not exit within 30s of stop; continuing disconnect")
+		}
 	}
 }
 
@@ -929,9 +952,23 @@ func fnIGFeedStatus(ce *commands.Event) {
 		ce.Reply("This is not a feed room — run this inside a feed room")
 		return
 	}
-	fm := meta.Feed
+	var lastPostID, lastError string
+	var catchingUp, disabled bool
+	if cli := igFeedClient(ce); cli != nil {
+		if unlock := cli.lockIGFeedPortalPoll(ce.Portal.ID); unlock != nil {
+			fm := meta.Feed
+			lastPostID, lastError, catchingUp, disabled = fm.LastPostID, fm.LastError, fm.CatchingUp, fm.Disabled
+			unlock()
+		} else {
+			fm := meta.Feed
+			lastPostID, lastError, catchingUp, disabled = fm.LastPostID, fm.LastError, fm.CatchingUp, fm.Disabled
+		}
+	} else {
+		fm := meta.Feed
+		lastPostID, lastError, catchingUp, disabled = fm.LastPostID, fm.LastError, fm.CatchingUp, fm.Disabled
+	}
 	ce.Reply(fmt.Sprintf("Feed room: last_post=%s catching_up=%v disabled=%v last_error=%q",
-		fm.LastPostID, fm.CatchingUp, fm.Disabled, fm.LastError))
+		lastPostID, catchingUp, disabled, lastError))
 }
 
 func fnIGFeedToggle(ce *commands.Event) {
@@ -939,17 +976,30 @@ func fnIGFeedToggle(ce *commands.Event) {
 		ce.Reply("Run this command inside a feed room")
 		return
 	}
-	if cli := igFeedClient(ce); cli != nil && ce.Portal.PortalKey.Receiver != cli.UserLogin.ID {
+	cli := igFeedClient(ce)
+	if cli != nil && ce.Portal.PortalKey.Receiver != cli.UserLogin.ID {
 		ce.Reply("This room belongs to a different login")
 		return
 	}
+	if cli == nil {
+		ce.Reply("Not logged in")
+		return
+	}
+	unlock := cli.lockIGFeedPortalPoll(ce.Portal.ID)
+	if unlock == nil {
+		ce.Reply("Feed room is polling; try again in a moment")
+		return
+	}
+	defer unlock()
 	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)
 	if meta == nil || meta.Feed == nil {
 		ce.Reply("This is not a feed room — run this inside a feed room")
 		return
 	}
-	meta.Feed.Disabled = !meta.Feed.Disabled
+	prev := meta.Feed.Disabled
+	meta.Feed.Disabled = !prev
 	if err := ce.Portal.Save(ce.Ctx); err != nil {
+		meta.Feed.Disabled = prev
 		ce.Reply(fmt.Sprintf("Failed to save state: %v", err))
 		return
 	}
@@ -982,13 +1032,12 @@ func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Po
 		return nil
 	}
 	meta.LastError = ""
-	meta.LastPolledMS = time.Now().UnixMilli()
 	delivered := 0
 	for _, post := range posts {
 		if meta.HasSeenID(post.ID) || !post.Deliverable() {
 			continue
 		}
-		confirmed, err := ic.deliverIGPost(ctx, portal, post, false)
+		confirmed, err := ic.deliverIGPost(ctx, cli, portal, post, false)
 		if err != nil {
 			meta.LastError = fmt.Sprintf("story delivery failed: %v", err)
 			continue
@@ -1002,6 +1051,7 @@ func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Po
 			return fmt.Errorf("save stories seen window after %s: %w", post.ID, err)
 		}
 	}
+	meta.LastPolledMS = time.Now().UnixMilli()
 	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("delivered", delivered).Int("tray_items", len(posts)).Msg("IG stories poll done")
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save stories feed state: %w", err)

@@ -587,7 +587,6 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		return nil
 	}
 	meta.LastError = ""
-	meta.LastPolledMS = time.Now().UnixMilli()
 	advanceCursor := !res.Reason.Completed()
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save feed state: %w", err)
@@ -626,6 +625,9 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	// Advance the resume cursor only now that the batch delivered: a
 	// restart (or crash) before this point must resume the same scan
 	// from the previous cursor/floor, not skip the undelivered pages.
+	if derr == nil {
+		meta.LastPolledMS = time.Now().UnixMilli()
+	}
 	if derr == nil && advanceCursor {
 		meta.CatchingUp = true
 		meta.NextCursor = res.ResumeCursor
@@ -692,7 +694,6 @@ func (m *MetaClient) pollFBForYouPortal(ctx context.Context, portal *bridgev2.Po
 		return nil
 	}
 	meta.LastError = ""
-	meta.LastPolledMS = time.Now().UnixMilli()
 	_, _, _, derr := feedcore.DeliverAll(res.Collected, func(it feedcore.Item) error {
 		if meta.HasSeenID(it.Key) {
 			return nil
@@ -720,6 +721,8 @@ func (m *MetaClient) pollFBForYouPortal(ctx context.Context, portal *bridgev2.Po
 	})
 	if derr != nil {
 		m.UserLogin.Log.Warn().Err(derr).Msg("FB For You feed delivery partially failed")
+	} else {
+		meta.LastPolledMS = time.Now().UnixMilli()
 	}
 	m.assertFeedGroupPlacementAfterPoll(ctx, portal, meta)
 	if err := portal.Save(ctx); err != nil {

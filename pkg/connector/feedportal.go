@@ -144,22 +144,25 @@ func (m *MetaClient) feedChatInfo(meta *metaid.FeedPortalMetadata) *bridgev2.Cha
 // room reachable in the space view; the inbox is controlled
 // separately by archiving (see archiveFeedGroup), because
 // InSpace=false alone does NOT hide a room from Beeper's inbox.
-func (m *MetaClient) ensureFeedGroupSpaceChild(ctx context.Context, portal *bridgev2.Portal) {
+// ensureFeedGroupSpaceChild reports whether the room is (now) a child
+// of the FB space. Placement must not archive a space-only room whose
+// link failed: it would vanish from both inbox and space.
+func (m *MetaClient) ensureFeedGroupSpaceChild(ctx context.Context, portal *bridgev2.Portal) bool {
 	if portal.MXID == "" || m.UserLogin == nil {
-		return
+		return false
 	}
 	spaceRoom, err := m.UserLogin.GetSpaceRoom(ctx)
 	if err != nil || spaceRoom == "" {
-		return
+		return false
 	}
 	ars, ok := m.Main.Bridge.Matrix.(bridgev2.MatrixConnectorWithArbitraryRoomState)
 	if !ok {
-		return
+		return false
 	}
 	evt, err := ars.GetStateEvent(ctx, spaceRoom, event.StateSpaceChild, portal.MXID.String())
 	if err == nil && evt != nil {
 		if sc, ok := evt.Content.Parsed.(*event.SpaceChildEventContent); ok && sc != nil && len(sc.Via) > 0 {
-			return // already a child
+			return true // already a child
 		}
 	}
 	content := &event.Content{Parsed: &event.SpaceChildEventContent{
@@ -167,27 +170,33 @@ func (m *MetaClient) ensureFeedGroupSpaceChild(ctx context.Context, portal *brid
 	}}
 	if _, err := m.Main.Bridge.Bot.SendState(ctx, spaceRoom, event.StateSpaceChild, portal.MXID.String(), content, time.Now()); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.PortalKey.ID)).Msg("fill: failed to re-add feed group to space")
+		return false
 	}
+	return true
 }
 
 // archiveFeedGroup hides a group room from Beeper's inbox while
 // leaving it in the FB space. Beeper un-archives a chat when a new
 // message arrives, so this is re-asserted after every delivery.
-func (m *MetaClient) archiveFeedGroup(ctx context.Context, portal *bridgev2.Portal) {
+// archiveFeedGroup reports whether MarkAsDone succeeded; placement
+// flags advance only on success so a failed archive retries next poll.
+func (m *MetaClient) archiveFeedGroup(ctx context.Context, portal *bridgev2.Portal) bool {
 	if portal.MXID == "" {
-		return
+		return false
 	}
 	dp := m.UserLogin.User.DoublePuppet(ctx)
 	if dp == nil {
-		return
+		return false
 	}
 	md, ok := dp.(bridgev2.MarkAsDoneMatrixAPI)
 	if !ok {
-		return
+		return false
 	}
 	if err := md.MarkAsDone(ctx, portal.MXID); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.PortalKey.ID)).Msg("fill: failed to archive feed group room")
+		return false
 	}
+	return true
 }
 
 // unarchiveFeedGroup pulls a group room back into the inbox.
@@ -235,7 +244,7 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 		return
 	}
 	inInbox := m.feedGroupInInbox(meta)
-	m.ensureFeedGroupSpaceChild(ctx, portal)
+	spaceLinked := m.ensureFeedGroupSpaceChild(ctx, portal)
 	changed := false
 	metaChanged := false
 	// Every group room belongs to the FB space now: archive (below)
@@ -285,12 +294,17 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 			}
 		}
 		// Out of the inbox: archive (Beeper's own inbox control). A new
-		// message un-archives a chat, so this repeats every poll.
-		m.archiveFeedGroup(ctx, portal)
-		if !meta.Archived || !meta.PlacementInit {
-			meta.Archived = true
-			meta.PlacementInit = true
-			metaChanged = true
+		// message un-archives a chat, so this repeats every poll. But
+		// never archive a room whose space link just failed: it would
+		// be reachable from neither surface until a later assert
+		// repairs the link. Leave flags untouched so the next poll
+		// retries both steps.
+		if spaceLinked && m.archiveFeedGroup(ctx, portal) {
+			if !meta.Archived || !meta.PlacementInit {
+				meta.Archived = true
+				meta.PlacementInit = true
+				metaChanged = true
+			}
 		}
 	}
 	if changed {

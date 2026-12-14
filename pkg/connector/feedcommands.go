@@ -228,7 +228,15 @@ func fnFeedGroupAll(ce *commands.Event, cli *MetaClient) {
 	// uses: a room per group must not become one burst of GraphQL walls,
 	// which is the pattern that looks least like a human session.
 	go func() {
-		ctx := context.WithoutCancel(ce.Ctx)
+		// Bind to the poller run, not the command context: if the
+		// login disconnects mid-batch (or reconnects, starting a new
+		// run), this batch must stop instead of polling with the
+		// replacement session. The command ctx only bounded the
+		// synchronous replies above.
+		ctx := cli.currentFeedPollerCtx()
+		if ctx == nil {
+			return
+		}
 		for i, item := range pending {
 			if cli.Client == nil || !cli.feedPollerStarted.Load() {
 				// The login disconnected (or the poller stopped): this
@@ -241,6 +249,9 @@ func fnFeedGroupAll(ce *commands.Event, cli *MetaClient) {
 					return
 				case <-time.After(20 * time.Second):
 				}
+			}
+			if ctx.Err() != nil {
+				return
 			}
 			cli.pollFBFeedPortalLogged(ctx, item.portal, item.meta)
 		}
@@ -281,19 +292,38 @@ func fnFeedStatus(ce *commands.Event) {
 		ce.Reply("This is not a feed room")
 		return
 	}
-	fm := meta.Feed
+	// Snapshot under the poll lock: reading live metadata here races
+	// a concurrent poll cycle's saves.
+	var kind, groupID, override, lastPostID, lastError string
+	var catchingUp, disabled bool
+	if cli != nil {
+		if unlock := cli.lockFeedPortalPoll(ce.Portal.ID); unlock != nil {
+			fm := meta.Feed
+			kind, groupID, override, lastPostID, lastError = fm.Kind, fm.GroupID, fm.PlacementOverride, fm.LastPostID, fm.LastError
+			catchingUp, disabled = fm.CatchingUp, fm.Disabled
+			unlock()
+		} else {
+			fm := meta.Feed
+			kind, groupID, override, lastPostID, lastError = fm.Kind, fm.GroupID, fm.PlacementOverride, fm.LastPostID, fm.LastError
+			catchingUp, disabled = fm.CatchingUp, fm.Disabled
+		}
+	} else {
+		fm := meta.Feed
+		kind, groupID, override, lastPostID, lastError = fm.Kind, fm.GroupID, fm.PlacementOverride, fm.LastPostID, fm.LastError
+		catchingUp, disabled = fm.CatchingUp, fm.Disabled
+	}
 	where := "inbox"
 	src := "config"
-	if fm.PlacementOverride != "" {
+	if override != "" {
 		src = "command (!fb feed inbox/space)"
-		if fm.PlacementOverride == "space" {
+		if override == "space" {
 			where = "space-only (out of inbox)"
 		}
-	} else if fm.Kind == metaid.FeedKindGroup && cli != nil && !cli.feedGroupInInbox(fm) {
+	} else if kind == metaid.FeedKindGroup && cli != nil && !cli.feedGroupInInbox(meta.Feed) {
 		where = "space-only (out of inbox)"
 	}
 	ce.Reply(fmt.Sprintf("Feed room (%s%s): placement=%s (%s) last_post=%s catching_up=%v disabled=%v last_error=%q",
-		fm.Kind, groupSuffix(fm), where, src, fm.LastPostID, fm.CatchingUp, fm.Disabled, fm.LastError))
+		kind, groupSuffix(&metaid.FeedPortalMetadata{GroupID: groupID}), where, src, lastPostID, catchingUp, disabled, lastError))
 }
 
 func fnFeedToggle(ce *commands.Event) {
@@ -301,13 +331,26 @@ func fnFeedToggle(ce *commands.Event) {
 		ce.Reply("Run this command inside a feed room")
 		return
 	}
+	cli := feedClient(ce)
+	if cli == nil {
+		ce.Reply("Not logged in")
+		return
+	}
+	unlock := cli.lockFeedPortalPoll(ce.Portal.ID)
+	if unlock == nil {
+		ce.Reply("Feed room is polling; try again in a moment")
+		return
+	}
+	defer unlock()
 	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)
 	if meta == nil || meta.Feed == nil {
 		ce.Reply("This is not a feed room")
 		return
 	}
-	meta.Feed.Disabled = !meta.Feed.Disabled
+	prev := meta.Feed.Disabled
+	meta.Feed.Disabled = !prev
 	if err := ce.Portal.Save(ce.Ctx); err != nil {
+		meta.Feed.Disabled = prev
 		ce.Reply(fmt.Sprintf("Failed to save state: %v", err))
 		return
 	}
@@ -361,6 +404,13 @@ func (m *MetaClient) resolveFeedGroupPortal(ctx context.Context, gid string) (*b
 // setFeedGroupPlacement persists the override and applies it now
 // (space-child state + in_space/mute DB flags).
 func (m *MetaClient) setFeedGroupPlacement(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata, inInbox bool) error {
+	// Placement writes mutate the same metadata a poll may be saving;
+	// take the per-portal poll lock so the two cannot interleave.
+	unlock := m.lockFeedPortalPoll(portal.ID)
+	if unlock == nil {
+		return fmt.Errorf("feed room %s is polling; try the placement command again in a moment", portal.ID)
+	}
+	defer unlock()
 	override := "space"
 	if inInbox {
 		override = "inbox"
@@ -494,7 +544,7 @@ func fnFeedPlacementList(ce *commands.Event) {
 		if p.PortalKey.Receiver != cli.UserLogin.ID {
 			continue
 		}
-		kind, sub, ok := metaid.ParseFeedPortal(p.PortalKey.ID)
+		_, sub, ok := metaid.ParseFeedPortal(p.PortalKey.ID)
 		if !ok {
 			continue
 		}
@@ -506,16 +556,28 @@ func fnFeedPlacementList(ce *commands.Event) {
 		if pm == nil || pm.Feed == nil {
 			continue
 		}
+		// Snapshot display fields under the poll lock where possible;
+		// a listing must not race a poll cycle's metadata writes.
+		var snapOverride string
+		snapMeta := &metaid.FeedPortalMetadata{}
+		if unlock := cli.lockFeedPortalPoll(portal.ID); unlock != nil {
+			snapOverride = pm.Feed.PlacementOverride
+			*snapMeta = *pm.Feed
+			unlock()
+		} else {
+			snapOverride = pm.Feed.PlacementOverride
+			*snapMeta = *pm.Feed
+		}
 		where, src := "inbox", "config"
-		if pm.Feed.PlacementOverride != "" {
+		if snapOverride != "" {
 			src = "command"
-			if pm.Feed.PlacementOverride == "space" {
+			if snapOverride == "space" {
 				where = "space-only"
 			}
-		} else if kind == metaid.FeedKindGroup && !cli.feedGroupInInbox(pm.Feed) {
+		} else if snapMeta.Kind == metaid.FeedKindGroup && !cli.feedGroupInInbox(snapMeta) {
 			where = "space-only"
 		}
-		rows = append(rows, row{name: feedName(pm.Feed), gid: sub, where: where, src: src})
+		rows = append(rows, row{name: feedName(snapMeta), gid: sub, where: where, src: src})
 	}
 	if len(rows) == 0 {
 		ce.Reply("No feed rooms yet — try `!fb feed home`, `!fb feed foryou`, `!fb feed stories`, or `!fb feed group <id>`")
@@ -565,14 +627,17 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 	if old := m.feedPollerCancel.Swap(nil); old != nil && *old != nil {
 		(*old)()
 	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	// Stored synchronously before the goroutine starts, so a
-	// Disconnect racing this startup always finds the cancel func.
-	// (Connect may have pre-stored a cancel for this run; replacing
-	// it here is fine because both wrap the same parent run.)
-	m.feedPollerCancel.Store(&cancel)
+	// Connect already created and stored this run's cancellable
+	// context synchronously, before any blocking call. Do NOT wrap
+	// it in WithoutCancel here: that would sever Disconnect's cancel.
+	runCtx := ctx
+	donePtr := m.feedPollerDone.Load()
 	go func() {
-		defer cancel()
+		defer func() {
+			if donePtr != nil {
+				close(*donePtr)
+			}
+		}()
 		// Feed polling shares the HTTP client with the connect path's
 		// initial inbox load; wait for that to finish rather than
 		// calling LoadMessagesPage concurrently with it.
@@ -607,6 +672,35 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// stopFeedPoller cancels the feed poller and waits (bounded) for its
+// goroutine to exit, so client teardown cannot race an in-flight poll
+// cycle. Safe to call when no poller is running.
+func (m *MetaClient) stopFeedPoller() {
+	cancel := m.feedPollerCancel.Swap(nil)
+	done := m.feedPollerDone.Swap(nil)
+	m.feedPollerCtx.Store(nil)
+	if cancel != nil && *cancel != nil {
+		(*cancel)()
+	}
+	if done != nil && *done != nil {
+		select {
+		case <-*done:
+		case <-time.After(30 * time.Second):
+			m.UserLogin.Log.Warn().Msg("feed poller did not exit within 30s of stop; continuing disconnect")
+		}
+	}
+}
+
+// currentFeedPollerCtx returns the live poller run context, or nil when
+// no poller is running. Command-spawned batches bind to this so they
+// die with the login run instead of outliving it.
+func (m *MetaClient) currentFeedPollerCtx() context.Context {
+	if ptr := m.feedPollerCtx.Load(); ptr != nil && *ptr != nil {
+		return *ptr
+	}
+	return nil
 }
 
 // lockFeedPortalPoll returns an unlock func, or nil when another poll

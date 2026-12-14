@@ -73,6 +73,8 @@ type IGClient struct {
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
 	feedPollerStarted     atomic.Bool
 	feedPollerCancel      atomic.Pointer[context.CancelFunc]
+	feedPollerCtx         atomic.Pointer[context.Context]
+	feedPollerDone        atomic.Pointer[chan struct{}]
 	feedPollLocks         sync.Map // portal id -> *sync.Mutex
 	accountStateRechecks  atomic.Int32
 	lastFullReconnect     time.Time
@@ -149,7 +151,15 @@ func (ic *IGClient) Connect(ctx context.Context) {
 	ic.stopConnectAttempt.Store(&cancel)
 	ic.ensureIGClient()
 	if ic.Main.Config.Feed.Enabled && ic.feedPollerStarted.CompareAndSwap(false, true) {
-		ic.startIGFeedPoller(ctx)
+		// Create the poller run context synchronously (same contract
+		// as FB): Disconnect must always find the cancel, and
+		// startIGFeedPoller must use this exact context.
+		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		done := make(chan struct{})
+		ic.feedPollerCancel.Store(&cancel)
+		ic.feedPollerCtx.Store(&runCtx)
+		ic.feedPollerDone.Store(&done)
+		ic.startIGFeedPoller(runCtx)
 	}
 	seqID, seqTS, err := ic.Main.DB.GetIGSeqID(ctx, ic.UserLogin.ID)
 	if err != nil {
@@ -398,9 +408,7 @@ func (ic *IGClient) connectWithMailbox(ctx, retryCtx context.Context, currentUse
 }
 
 func (ic *IGClient) Disconnect() {
-	if cancel := ic.feedPollerCancel.Swap(nil); cancel != nil && *cancel != nil {
-		(*cancel)()
-	}
+	ic.stopIGFeedPoller()
 	// The client is rebuilt on relink; allow a fresh poller then.
 	ic.feedPollerStarted.Store(false)
 	ic.cancelPeriodicReconnect()

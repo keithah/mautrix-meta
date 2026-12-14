@@ -57,6 +57,7 @@ type MetaClient struct {
 	lastCookieSave       time.Time
 	lastCookieSnapshot   string
 	lastCookieSession    string
+	cookieGeneration     uint64
 	messagixLock         sync.Mutex
 	loadMessagesDone     atomic.Bool
 	lastContactAvatarTry map[string]time.Time
@@ -82,6 +83,8 @@ type MetaClient struct {
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
 	feedPollerStarted     atomic.Bool
 	feedPollerCancel      atomic.Pointer[context.CancelFunc]
+	feedPollerCtx         atomic.Pointer[context.Context]
+	feedPollerDone        atomic.Pointer[chan struct{}]
 	feedPollLocks         sync.Map // portal id -> *sync.Mutex
 	feedWarmed            atomic.Bool
 	lastFullReconnect     time.Time
@@ -182,6 +185,19 @@ func (m *MetaClient) ensureMessagixClient() {
 	}
 }
 
+// bumpCookieGeneration invalidates any in-flight cookie-callback saves
+// from the retired jar. Call wherever LoginMeta.Cookies is replaced or
+// cleared synchronously (login, logout, invalidation), so a late
+// retired-client callback cannot overwrite the new session.
+func (m *MetaClient) bumpCookieGeneration() {
+	m.cookieSaveLock.Lock()
+	m.cookieGeneration++
+	m.lastCookieSnapshot = ""
+	m.lastCookieSession = ""
+	m.lastCookieSave = time.Time{}
+	m.cookieSaveLock.Unlock()
+}
+
 // persistCookiesThrottled copies the client's live (possibly rotated)
 // cookie jar into the login metadata and saves it, throttled to once
 // a minute and only when the jar actually changed. Without this a
@@ -191,7 +207,19 @@ func (m *MetaClient) persistCookiesThrottled() {
 	if m.LoginMeta == nil || m.LoginMeta.Cookies == nil {
 		return
 	}
-	snap := m.LoginMeta.Cookies.Snapshot()
+	// Capture the jar identity + generation at callback entry. A
+	// relogin/logout that replaces LoginMeta.Cookies (or bumps the
+	// generation) after this snapshot must win: the stale-callback
+	// check under cookieSaveLock below drops this save instead of
+	// overwriting the new session with the retired jar's values.
+	m.cookieSaveLock.Lock()
+	gen := m.cookieGeneration
+	jar := m.LoginMeta.Cookies
+	m.cookieSaveLock.Unlock()
+	if jar == nil {
+		return
+	}
+	snap := jar.Snapshot()
 	if snap == nil {
 		return
 	}
@@ -205,6 +233,11 @@ func (m *MetaClient) persistCookiesThrottled() {
 	}
 	m.cookieSaveLock.Lock()
 	defer m.cookieSaveLock.Unlock()
+	if m.cookieGeneration != gen || m.LoginMeta == nil || m.LoginMeta.Cookies != jar {
+		// Retired-client callback racing a relogin/logout: drop it.
+		// The new jar's own callback (or login save) owns persistence now.
+		return
+	}
 	now := time.Now()
 	if joined == m.lastCookieSnapshot {
 		return
@@ -234,8 +267,13 @@ func (m *MetaClient) Connect(ctx context.Context) {
 		// Register the poller cancel synchronously, before anything
 		// that can block: a Disconnect racing startup must always
 		// find it (otherwise the poller outlives the disconnect).
+		// This is the ONLY poller context: startFeedPoller must not
+		// detach it again, or Disconnect's cancel would not reach it.
 		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		done := make(chan struct{})
 		m.feedPollerCancel.Store(&cancel)
+		m.feedPollerCtx.Store(&runCtx)
+		m.feedPollerDone.Store(&done)
 		// Build the HTTP client first: the poller's first cycle runs
 		// immediately and must not race client initialization.
 		m.ensureMessagixClient()
@@ -382,6 +420,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 			}
 			m.UserLogin.BridgeState.Send(state)
 			m.Client = nil
+			m.bumpCookieGeneration()
 			m.LoginMeta.Cookies = nil
 			err = m.UserLogin.Save(ctx)
 			if err != nil {
@@ -750,9 +789,7 @@ func (m *MetaClient) saveConnectionState(ctx context.Context, state json.RawMess
 }
 
 func (m *MetaClient) Disconnect() {
-	if cancel := m.feedPollerCancel.Swap(nil); cancel != nil && *cancel != nil {
-		(*cancel)()
-	}
+	m.stopFeedPoller()
 	// Allow the next Connect to start a poller: the client is rebuilt on
 	// relink, and leaving this set would silence the feed for good.
 	m.feedPollerStarted.Store(false)
@@ -861,6 +898,7 @@ func (m *MetaClient) LogoutRemote(ctx context.Context) {
 	m.resetWADevice()
 	m.metaState = status.BridgeState{}
 	m.waState = status.BridgeState{}
+	m.bumpCookieGeneration()
 	m.LoginMeta.Cookies = nil
 	m.lastFullReconnect = time.Time{}
 }

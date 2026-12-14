@@ -192,6 +192,7 @@ func (m *MessengerHistoryLogin) abortLogin(ctx context.Context, client *MetaClie
 	}
 	client.Disconnect()
 	client.Client = nil
+	client.bumpCookieGeneration()
 	client.backfillLock.Lock()
 	client.LoginMeta.Cookies = nil
 	client.LoginMeta.HistorySkipped = true
