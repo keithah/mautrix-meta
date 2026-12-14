@@ -495,7 +495,13 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		// and bridgev2 dedupes anything already delivered.
 		meta.NextCursor = ""
 		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
-	case res.Reason.Completed():
+	case res.Reason.Completed() || res.Reason == feedcore.StopRepeatedCursor:
+		// A cursor the server keeps returning cannot make progress;
+		// leaving it set would pin this room in catch-up for ever.
+		if res.Reason == feedcore.StopRepeatedCursor {
+			meta.LastError = "pagination cursor repeated; restarted from the newest page"
+			m.UserLogin.Log.Warn().Str("portal", string(portal.ID)).Msg("Feed pagination cursor repeated; resetting catch-up")
+		}
 		meta.CatchingUp = false
 		meta.NextCursor = ""
 		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false

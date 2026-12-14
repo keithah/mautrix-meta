@@ -56,6 +56,7 @@ type MetaClient struct {
 	cookieSaveLock       sync.Mutex
 	lastCookieSave       time.Time
 	lastCookieSnapshot   string
+	lastCookieSession    string
 	lastContactAvatarTry map[string]time.Time
 	connectLock          sync.Mutex
 	pushRegistrationLock sync.Mutex
@@ -188,8 +189,12 @@ func (m *MetaClient) persistCookiesThrottled() {
 		return
 	}
 	joined := ""
+	session := ""
 	for _, name := range []cookies.MetaCookieName{cookies.FBCookieXS, cookies.FBCookieCUser, cookies.MetaCookieDatr, cookies.FBCookieFR, cookies.FBCookieSB} {
 		joined += string(name) + "=" + snap[name] + ";"
+	}
+	for _, name := range []cookies.MetaCookieName{cookies.FBCookieXS, cookies.FBCookieCUser, cookies.MetaCookieDatr} {
+		session += string(name) + "=" + snap[name] + ";"
 	}
 	m.cookieSaveLock.Lock()
 	defer m.cookieSaveLock.Unlock()
@@ -197,7 +202,12 @@ func (m *MetaClient) persistCookiesThrottled() {
 	if joined == m.lastCookieSnapshot {
 		return
 	}
-	if !m.lastCookieSave.IsZero() && now.Sub(m.lastCookieSave) < time.Minute {
+	// The throttle exists to avoid write storms on incidental cookie
+	// churn. A rotated session cookie is not incidental: it is the
+	// credential that gets the login killed if the stored copy is stale,
+	// so it is written immediately.
+	sessionRotated := session != m.lastCookieSession
+	if !sessionRotated && !m.lastCookieSave.IsZero() && now.Sub(m.lastCookieSave) < time.Minute {
 		return
 	}
 	m.lastCookieSave = now
@@ -209,6 +219,7 @@ func (m *MetaClient) persistCookiesThrottled() {
 		return
 	}
 	m.lastCookieSnapshot = joined
+	m.lastCookieSession = session
 }
 
 func (m *MetaClient) Connect(ctx context.Context) {

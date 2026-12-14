@@ -51,7 +51,7 @@ thread_backfill:
 # from the management room. Disabled unless enabled is true.
 feed:
   enabled: false
-  # Poll cadence in seconds (0 = 120s default).
+  # Poll cadence in seconds (0 = 900s default).
   poll_interval_secs: 900
   # Optional doc_id overrides when Meta rotates them, comma separated
   # "QueryName=doc_id". Empty = built-in defaults.

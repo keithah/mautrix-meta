@@ -18,8 +18,8 @@ COPY . ./
 ARG VERSION=dev
 # Commit and build time are separate from the version tag: reporting the
 # tag in all three hides which revision the binary was built from.
-ARG COMMIT=${VERSION}
-ARG BUILD_TIME=${VERSION}
+ARG COMMIT=
+ARG BUILD_TIME=
 ARG BIN=mautrix-meta
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \

@@ -153,7 +153,6 @@ func (ic *IGClient) convertIGFeedPost(ctx context.Context, portal *bridgev2.Port
 		profileURL = "https://www.instagram.com/" + post.AuthorName + "/"
 	}
 	linkLine := profileLinkLine(post.Permalink, profileURL)
-	_ = caption
 	parts := make([]*bridgev2.ConvertedMessagePart, len(media))
 	var partsMu sync.Mutex
 	var fallbackURLs []string
@@ -494,7 +493,13 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 		meta.CatchingUp = true
 		meta.NextCursor = ""
 		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
-	case res.Reason.Completed():
+	case res.Reason.Completed() || res.Reason == feedcore.StopRepeatedCursor:
+		// A cursor the server keeps returning cannot make progress;
+		// leaving it set would pin this room in catch-up for ever.
+		if res.Reason == feedcore.StopRepeatedCursor {
+			meta.LastError = "pagination cursor repeated; restarted from the newest page"
+			ic.UserLogin.Log.Warn().Str("portal", string(portal.ID)).Msg("Feed pagination cursor repeated; resetting catch-up")
+		}
 		meta.CatchingUp = false
 		meta.NextCursor = ""
 		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
@@ -649,6 +654,10 @@ func fnIGFeedHome(ce *commands.Event) {
 		ce.Reply("Not logged in")
 		return
 	}
+	if !cli.Main.Config.Feed.Enabled {
+		ce.Reply("Feed mirroring is disabled (set `feed.enabled: true` in the config and restart)")
+		return
+	}
 	portal, meta, err := cli.ensureIGFeedPortal(ce.Ctx)
 	if err != nil {
 		ce.Log.Err(err).Msg("Failed to ensure IG feed portal")
@@ -667,6 +676,14 @@ func fnIGFeedHome(ce *commands.Event) {
 // poll recreates it from scratch. Used to clear a room that was
 // populated by a broken build (duplicate or text-less messages).
 func fnIGFeedReset(ce *commands.Event) {
+	if ce.Portal == nil {
+		ce.Reply("Run this command inside a feed room")
+		return
+	}
+	if cli := igFeedClient(ce); cli != nil && ce.Portal.PortalKey.Receiver != cli.UserLogin.ID {
+		ce.Reply("This room belongs to a different login")
+		return
+	}
 	cli := igFeedClient(ce)
 	if cli == nil {
 		ce.Reply("Not logged in")
@@ -718,6 +735,10 @@ func fnIGFeedStatus(ce *commands.Event) {
 func fnIGFeedToggle(ce *commands.Event) {
 	if ce.Portal == nil {
 		ce.Reply("Run this command inside a feed room")
+		return
+	}
+	if cli := igFeedClient(ce); cli != nil && ce.Portal.PortalKey.Receiver != cli.UserLogin.ID {
+		ce.Reply("This room belongs to a different login")
 		return
 	}
 	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)

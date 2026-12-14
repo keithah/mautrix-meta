@@ -103,11 +103,9 @@ func (m *MetaClient) feedChatInfo(meta *metaid.FeedPortalMetadata) *bridgev2.Cha
 	}
 	userLocal := &bridgev2.UserLocalPortalInfo{}
 	if meta.Kind == metaid.FeedKindGroup && !m.feedGroupInInbox(meta) {
-		// Space-only group rooms are archived on creation so they
-		// never appear in the inbox (DoneOnCreate -> MarkAsDone).
+		// Space-only group rooms are archived on creation so they never
+		// appear in the inbox (DoneOnCreate -> MarkAsDone) ...
 		userLocal.DoneOnCreate = true
-	}
-	if meta.Kind == metaid.FeedKindGroup && !m.feedGroupInInbox(meta) {
 		// Group rooms are muted by default (applied on create only;
 		// later user unmutes are respected) — hundreds of groups must
 		// not buzz the inbox. Inbox-listed groups stay unmuted.
@@ -227,12 +225,16 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 	if inInbox {
 		// Clear only the mute this bridge applied itself; a mute the user
 		// set is theirs to keep.
-		if up.MutedUntil.Equal(event.MutedForever) {
+		if meta.BridgeMuted || (up.MutedUntil.Equal(event.MutedForever) && up.MutedUntil.After(time.Now())) {
 			up.MutedUntil = bridgev2.Unmuted
 			changed = true
 			if dp := m.UserLogin.User.DoublePuppet(ctx); dp != nil && portal.MXID != "" {
 				_ = dp.MuteRoom(ctx, portal.MXID, bridgev2.Unmuted)
 			}
+		}
+		if meta.BridgeMuted {
+			meta.BridgeMuted = false
+			metaChanged = true
 		}
 		// Un-archive on a real transition, and once for rooms archived by
 		// an earlier build (which never recorded the flag). Repeating it
@@ -249,6 +251,8 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 		// every poll.
 		if up.MutedUntil.IsZero() {
 			up.MutedUntil = event.MutedForever
+			meta.BridgeMuted = true
+			metaChanged = true
 			changed = true
 			if dp := m.UserLogin.User.DoublePuppet(ctx); dp != nil && portal.MXID != "" {
 				_ = dp.MuteRoom(ctx, portal.MXID, event.MutedForever)
@@ -300,6 +304,10 @@ func (m *MetaClient) ensureFeedPortal(ctx context.Context, kind, sub, groupName 
 			return nil, nil, fmt.Errorf("save feed portal metadata: %w", err)
 		}
 	}
+	// A room this bridge creates is placed by creation itself (see
+	// feedChatInfo), so record placement as done: the first assert would
+	// otherwise un-archive it and mark it unread.
+	newRoom := portal.MXID == ""
 	info := m.feedChatInfo(pmeta.Feed)
 	if portal.MXID == "" {
 		if err := portal.CreateMatrixRoom(ctx, m.UserLogin, info); err != nil {
@@ -311,6 +319,12 @@ func (m *MetaClient) ensureFeedPortal(ctx context.Context, kind, sub, groupName 
 	if portal.MXID != "" {
 		if dp := m.UserLogin.User.DoublePuppet(ctx); dp != nil {
 			_ = dp.EnsureJoined(ctx, portal.MXID)
+		}
+		if newRoom && !pmeta.Feed.PlacementInit {
+			pmeta.Feed.PlacementInit = true
+			if err := portal.Save(ctx); err != nil {
+				m.UserLogin.Log.Warn().Err(err).Msg("fill: failed to record initial feed placement")
+			}
 		}
 		if pmeta.Feed.Kind == metaid.FeedKindGroup {
 			if !portal.InSpace {

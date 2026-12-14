@@ -91,6 +91,10 @@ func fnFeedHome(ce *commands.Event) {
 		ce.Reply("Not logged in")
 		return
 	}
+	if !cli.Main.Config.Feed.Enabled {
+		ce.Reply("Feed mirroring is disabled (set `feed.enabled: true` in the config and restart)")
+		return
+	}
 	portal, meta, err := cli.ensureFeedPortal(ce.Ctx, metaid.FeedKindHome, "", "")
 	if err != nil {
 		ce.Log.Err(err).Msg("Failed to ensure home feed portal")
@@ -313,7 +317,7 @@ func groupIDFromArg(arg string) string {
 // row behind (feed group <id> is what creates rooms).
 func (m *MetaClient) resolveFeedGroupPortal(ctx context.Context, gid string) (*bridgev2.Portal, *metaid.FeedPortalMetadata, error) {
 	key := networkid.PortalKey{ID: metaid.FeedPortalID(metaid.FeedKindGroup, gid), Receiver: m.UserLogin.ID}
-	if _, err := m.Main.Bridge.DB.Portal.GetByKey(ctx, key); err != nil {
+	if existing, err := m.Main.Bridge.DB.Portal.GetByKey(ctx, key); err != nil || existing == nil || existing.MXID == "" {
 		return nil, nil, fmt.Errorf("no feed room for group %s (create it with !fb feed group %s)", gid, gid)
 	}
 	portal, err := m.Main.Bridge.GetPortalByKey(ctx, key)
@@ -498,6 +502,10 @@ func (m *MetaClient) pollFBFeedPortalLogged(ctx context.Context, portal *bridgev
 	if err := m.pollFBFeedPortal(ctx, portal, meta); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("Feed poll failed")
 	}
+	meta.LastPolledMS = time.Now().UnixMilli()
+	if err := portal.Save(ctx); err != nil {
+		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("Failed to save feed poll time")
+	}
 }
 
 // startFeedPoller runs the per-login ticker over all existing feed portals.
@@ -610,9 +618,9 @@ func (m *MetaClient) pollAllFeedPortals(ctx context.Context) {
 		if item.meta.Kind == metaid.FeedKindGroup {
 			m.assertFeedGroupPlacementNow(ctx, item.portal, item.meta)
 		}
+		// LastPolledMS is written by the poll itself, under the portal
+		// lock, so two poll paths cannot interleave on the metadata.
 		m.pollFBFeedPortalLogged(ctx, item.portal, item.meta)
-		item.meta.LastPolledMS = time.Now().UnixMilli()
-		_ = item.portal.Save(ctx)
 		if i < len(due)-1 {
 			select {
 			case <-ctx.Done():

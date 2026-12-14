@@ -42,7 +42,7 @@ thread_backfill:
 # Disabled unless enabled is true.
 feed:
   enabled: false
-  # Poll cadence in seconds (0 = 120s default).
+  # Poll cadence in seconds (0 = 900s default).
   poll_interval_secs: 900
   # doc_ids is unused for IG (no GraphQL queries); reserved for parity.
   doc_ids: ""

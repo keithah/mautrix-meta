@@ -67,6 +67,9 @@ type FeedPortalMetadata struct {
 	// PlacementInit records that the initial archive/un-archive has run,
 	// so rooms archived by an earlier build are repaired exactly once.
 	PlacementInit bool `json:"placement_init,omitempty"`
+	// BridgeMuted records that the default mute was applied by this
+	// bridge, so only that mute is ever cleared again.
+	BridgeMuted bool `json:"bridge_muted,omitempty"`
 }
 
 // FeedPortalID builds the portal ID for a feed portal.

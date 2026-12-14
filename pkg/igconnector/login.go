@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -286,7 +287,12 @@ func submitInstagramCookies(ctx context.Context, conn *IGConnector, user *bridge
 	}
 	c.UpdateValues(strCookiesCopy)
 	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
-		c.SetUserAgent(req.Header.Get("User-Agent"))
+		// Only a browser user agent identifies the browser the cookies
+		// were minted in; a scripted/empty one must not become the
+		// session's identity.
+		if ua := req.Header.Get("User-Agent"); strings.Contains(ua, "Mozilla/") {
+			c.SetUserAgent(ua)
+		}
 	}
 
 	missingCookies := c.GetMissingCookieNames()
