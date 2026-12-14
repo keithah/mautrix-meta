@@ -82,6 +82,7 @@ type MetaClient struct {
 
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
 	feedPollerStarted     atomic.Bool
+	feedOutageNotified    atomic.Bool
 	feedPollerCancel      atomic.Pointer[context.CancelFunc]
 	feedPollerCtx         atomic.Pointer[context.Context]
 	feedPollerDone        atomic.Pointer[chan struct{}]

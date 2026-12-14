@@ -703,6 +703,29 @@ func (ic *IGClient) pollIGForYouPortal(ctx context.Context, portal *bridgev2.Por
 	return nil
 }
 
+// notifyIGFeedOutage posts one management-room notice when feed polling
+// enters a persistent failure (e.g. missing native session), and one
+// recovery notice when it works again. Without this the failure was
+// log-only: rooms silently froze at their last message.
+func (ic *IGClient) notifyIGFeedOutage(ctx context.Context, down bool, reason string) {
+	if down {
+		if !ic.feedOutageNotified.CompareAndSwap(false, true) {
+			return
+		}
+		msg := "IG feed polling is paused: " + reason + ". The feed rooms will not update until this is fixed (in the Instagram bridge bot chat: `login` -> Native Android), then polling resumes automatically."
+		if room, err := ic.UserLogin.User.GetManagementRoom(ctx); err == nil && room != "" {
+			_, _ = ic.Main.Bridge.Bot.SendMessage(ctx, room, event.EventMessage, &event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: msg}}, nil)
+		}
+		return
+	}
+	if !ic.feedOutageNotified.CompareAndSwap(true, false) {
+		return
+	}
+	if room, err := ic.UserLogin.User.GetManagementRoom(ctx); err == nil && room != "" {
+		_, _ = ic.Main.Bridge.Bot.SendMessage(ctx, room, event.EventMessage, &event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: "IG feed polling is working again."}}, nil)
+	}
+}
+
 func (ic *IGClient) pollIGFeedPortalLogged(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) {
 	// A command-triggered poll can overlap the ticker; feed metadata is
 	// not concurrency-safe, so only one poll per room may run.
@@ -713,6 +736,11 @@ func (ic *IGClient) pollIGFeedPortalLogged(ctx context.Context, portal *bridgev2
 	defer unlock()
 	if err := ic.pollIGFeedPortal(ctx, portal, meta); err != nil {
 		ic.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("IG feed poll failed")
+		if strings.Contains(err.Error(), "no native IG session") {
+			ic.notifyIGFeedOutage(ctx, true, "no native IG session (feed requires the native Android login)")
+		}
+	} else if ic.feedOutageNotified.Load() {
+		ic.notifyIGFeedOutage(ctx, false, "")
 	}
 }
 

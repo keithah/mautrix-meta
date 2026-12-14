@@ -68,6 +68,7 @@ type IGClient struct {
 	permanentErrored      atomic.Bool
 	rejectedResnapshot    atomic.Bool
 	webPushStaleReported  atomic.Bool
+	feedOutageNotified    atomic.Bool
 	webPushChecking       atomic.Bool
 	webPushCandidates     *exsync.Set[networkid.PortalID]
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]

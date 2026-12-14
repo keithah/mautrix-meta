@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"fmt"
+	"maunium.net/go/mautrix/event"
 	"sort"
 	"strconv"
 	"strings"
@@ -596,6 +597,29 @@ func fnFeedPlacementList(ce *commands.Event) {
 	ce.Reply(strings.TrimRight(b.String(), "\n"))
 }
 
+// notifyFBFeedOutage posts one management-room notice when FB feed
+// polling hits a persistent failure (logged-out session), and one
+// recovery notice when it works again. Without this the failure was
+// log-only and rooms silently froze.
+func (m *MetaClient) notifyFBFeedOutage(ctx context.Context, down bool, reason string) {
+	if down {
+		if !m.feedOutageNotified.CompareAndSwap(false, true) {
+			return
+		}
+		msg := "FB feed polling is paused: " + reason + ". The feed rooms will not update until this is fixed (`login` in the Facebook bridge bot chat), then polling resumes automatically."
+		if room, err := m.UserLogin.User.GetManagementRoom(ctx); err == nil && room != "" {
+			_, _ = m.Main.Bridge.Bot.SendMessage(ctx, room, event.EventMessage, &event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: msg}}, nil)
+		}
+		return
+	}
+	if !m.feedOutageNotified.CompareAndSwap(true, false) {
+		return
+	}
+	if room, err := m.UserLogin.User.GetManagementRoom(ctx); err == nil && room != "" {
+		_, _ = m.Main.Bridge.Bot.SendMessage(ctx, room, event.EventMessage, &event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: "FB feed polling is working again."}}, nil)
+	}
+}
+
 // pollFBFeedPortalLogged polls once, logging failures (poll failures must
 // never take down DM bridging).
 func (m *MetaClient) pollFBFeedPortalLogged(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) {
@@ -608,8 +632,17 @@ func (m *MetaClient) pollFBFeedPortalLogged(ctx context.Context, portal *bridgev
 	defer unlock()
 	if err := m.pollFBFeedPortal(ctx, portal, meta); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("Feed poll failed")
+		// Only persistent auth failures warrant a user notice;
+		// transient fetch errors retry next cycle on their own.
+		es := err.Error()
+		if strings.Contains(es, "logged out") || strings.Contains(es, "no session") || strings.Contains(es, "xs cookie") || strings.Contains(es, "credentials") {
+			m.notifyFBFeedOutage(ctx, true, "Facebook session is not logged in")
+		}
 	} else {
 		meta.LastPolledMS = time.Now().UnixMilli()
+		if m.feedOutageNotified.Load() {
+			m.notifyFBFeedOutage(ctx, false, "")
+		}
 	}
 	if err := portal.Save(ctx); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("Failed to save feed poll time")
