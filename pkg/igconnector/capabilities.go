@@ -28,6 +28,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/event"
 
+	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
 
@@ -82,6 +83,7 @@ var igCaps *event.RoomFeatures
 var igCapsGroup *event.RoomFeatures
 var igCapsSelf *event.RoomFeatures
 var igCapsNative map[*event.RoomFeatures]*event.RoomFeatures
+var igFeedCaps *event.RoomFeatures
 var initCapsOnce sync.Once
 
 func initCaps() {
@@ -200,9 +202,29 @@ func initCaps() {
 		}
 		igCapsNative[caps] = native
 	}
+
+	igFeedCaps = igCapsGroup.Clone()
+	igFeedCaps.ID += "+feed"
+	igFeedCaps.Reaction = event.CapLevelRejected
+	igFeedCaps.Thread = event.CapLevelFullySupported
+	igFeedCaps.MessageRequest = nil
+	igFeedCaps.Edit = event.CapLevelRejected
+	igFeedCaps.Delete = event.CapLevelRejected
+	igFeedCaps.DeleteForMe = false
+	igFeedCaps.DeleteChat = false
+	igFeedCaps.DisappearingTimer = nil
+	igFeedCaps.MemberActions = nil
+	igFeedCaps.TypingNotifications = false
+	igFeedCaps.State = event.StateFeatureMap{
+		event.StateRoomName.Type:   {Level: event.CapLevelRejected},
+		event.StateRoomAvatar.Type: {Level: event.CapLevelRejected},
+	}
 }
 
 func (ic *IGClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
+	if metaid.IsFeedPortalID(portal.ID) {
+		return igFeedCaps
+	}
 	caps := igCapsGroup
 	if portal.RoomType == database.RoomTypeDM {
 		caps = igCaps

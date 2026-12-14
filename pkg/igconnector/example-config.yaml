@@ -36,3 +36,13 @@ thread_backfill:
   # Maximum number of logins running the full thread backfill at once in this process (0 for no limit).
   # New logins start right away without waiting for the limit.
   max_concurrent: 0
+
+# Chronological feed mirror room (IG Following feed, no ads).
+# Read-only room; create it with `!ig feed home` from the management room.
+# Disabled unless enabled is true.
+feed:
+  enabled: false
+  # Poll cadence in seconds (0 = 120s default).
+  poll_interval_secs: 900
+  # doc_ids is unused for IG (no GraphQL queries); reserved for parity.
+  doc_ids: ""

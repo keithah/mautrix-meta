@@ -195,6 +195,11 @@ func loginWithCookies(
 	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
 		loginUA = req.Header.Get("User-Agent")
 	}
+	if loginUA == "" {
+		loginUA = c.GetUserAgent()
+	} else {
+		c.SetUserAgent(loginUA)
+	}
 
 	ul, err := bridgeUser.NewLogin(ctx, &database.UserLogin{
 		ID:         loginID,
@@ -280,6 +285,9 @@ func submitInstagramCookies(ctx context.Context, conn *IGConnector, user *bridge
 		strCookiesCopy[cookies.MetaCookieName(key)] = val
 	}
 	c.UpdateValues(strCookiesCopy)
+	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
+		c.SetUserAgent(req.Header.Get("User-Agent"))
+	}
 
 	missingCookies := c.GetMissingCookieNames()
 	if len(missingCookies) > 0 {

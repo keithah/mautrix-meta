@@ -8,6 +8,8 @@ import (
 
 	up "go.mau.fi/util/configupgrade"
 	"gopkg.in/yaml.v3"
+
+	"go.mau.fi/mautrix-meta/pkg/feedconfig"
 )
 
 //go:embed example-config.yaml
@@ -36,6 +38,9 @@ type Config struct {
 	NativeMailbox             bool `yaml:"native_mailbox"`
 
 	ThreadBackfill ThreadBackfillConfig `yaml:"thread_backfill"`
+
+	// Feed mirrors chronological FB home/group feeds into read-only rooms.
+	Feed feedconfig.FeedConfig `yaml:"feed"`
 }
 
 type ThreadBackfillConfig struct {
@@ -80,6 +85,11 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "native_mailbox")
 	helper.Copy(up.Int, "thread_backfill", "batch_count")
 	helper.Copy(up.Str|up.Int, "thread_backfill", "batch_delay")
+	helper.Copy(up.Bool, "feed", "enabled")
+	helper.Copy(up.Int, "feed", "poll_interval_secs")
+	helper.Copy(up.Str, "feed", "doc_ids")
+	helper.Copy(up.Str, "feed", "group_ids")
+	helper.Copy(up.Str, "feed", "group_inbox_ids")
 }
 
 func (m *MetaConnector) GetConfig() (string, any, up.Upgrader) {

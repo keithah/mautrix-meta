@@ -18,6 +18,9 @@ import (
 )
 
 func (m *MetaClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
+	// Deep history only when the name is unknown: feed authors are
+	// primed from the feed payload instead (see primeFBFeedGhost),
+	// because wrapAvatar("") returns Remove and would wipe icons.
 	if ghost.Name == "" {
 		contactID := metaid.ParseUserID(ghost.ID)
 		resp, err := m.Client.ExecuteTasks(ctx, &socket.GetContactsFullTask{

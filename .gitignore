@@ -15,3 +15,13 @@
 /mautrix-meta
 /mautrix-meta-v2
 /start
+
+# probe binaries built for docker01 (linux/amd64)
+/fbfeedprobe
+/fbfeedprobe-linux
+/igfeedprobe
+/igfeedprobe-linux
+/probe-linux
+/probe-out
+/fbfeed-probe-out
+/ig-probe-out

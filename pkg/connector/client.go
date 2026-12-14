@@ -24,6 +24,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
+	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
@@ -52,6 +53,10 @@ type MetaClient struct {
 	communityStaleLock   exsync.KeyedMutex[int64]
 	backfillLock         sync.Mutex
 	mediaRefreshLock     exsync.KeyedMutex[int64]
+	cookieSaveLock       sync.Mutex
+	lastCookieSave       time.Time
+	lastCookieSnapshot   string
+	lastContactAvatarTry map[string]time.Time
 	connectLock          sync.Mutex
 	pushRegistrationLock sync.Mutex
 	stopConnectAttempt   atomic.Pointer[context.CancelFunc]
@@ -72,6 +77,8 @@ type MetaClient struct {
 	connectBackgroundWAEventCount  atomic.Uint32
 
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
+	feedPollerStarted     atomic.Bool
+	feedWarmed            atomic.Bool
 	lastFullReconnect     time.Time
 	lastError24Reconnect  time.Time
 	connectWaiter         *exsync.Event
@@ -156,6 +163,7 @@ func (m *MetaClient) ensureMessagixClient() {
 			m.UserLogin.Log.With().Str("component", "messagix").Logger(),
 			m.Main.getMessagixConfig(),
 		)
+		m.Client.GetHTTP().OnCookiesUpdated = m.persistCookiesThrottled
 		m.Client.SetEventHandler(m.handleMetaEvent)
 		m.Client.MessengerLite.SetNativeSession(m.LoginMeta.NativeSession)
 		if m.Main.Config.ProxyOther && m.Main.Bridge.Config.Proxy.IsConfigured() {
@@ -164,7 +172,44 @@ func (m *MetaClient) ensureMessagixClient() {
 	}
 }
 
+// persistCookiesThrottled copies the client's live (possibly rotated)
+// cookie jar into the login metadata and saves it, throttled to once
+// a minute and only when the jar actually changed. Without this a
+// restart resumes from the cookies captured at login, so Meta's
+// rotated xs/dat values are lost and the replayed jar looks stale.
+func (m *MetaClient) persistCookiesThrottled() {
+	if m.LoginMeta == nil || m.LoginMeta.Cookies == nil {
+		return
+	}
+	snap := m.LoginMeta.Cookies.Snapshot()
+	if snap == nil {
+		return
+	}
+	joined := ""
+	for _, name := range []cookies.MetaCookieName{cookies.FBCookieXS, cookies.FBCookieCUser, cookies.MetaCookieDatr, cookies.FBCookieFR, cookies.FBCookieSB} {
+		joined += string(name) + "=" + snap[name] + ";"
+	}
+	m.cookieSaveLock.Lock()
+	defer m.cookieSaveLock.Unlock()
+	now := time.Now()
+	if joined == m.lastCookieSnapshot {
+		return
+	}
+	if !m.lastCookieSave.IsZero() && now.Sub(m.lastCookieSave) < time.Minute {
+		return
+	}
+	m.lastCookieSnapshot = joined
+	m.lastCookieSave = now
+	m.UserLogin.Log.Debug().Msg("Persisting rotated FB session cookies")
+	if err := m.UserLogin.Save(context.WithoutCancel(context.Background())); err != nil {
+		m.UserLogin.Log.Warn().Err(err).Msg("Failed to save rotated cookies")
+	}
+}
+
 func (m *MetaClient) Connect(ctx context.Context) {
+	if m.Main.Config.Feed.Enabled && m.feedPollerStarted.CompareAndSwap(false, true) {
+		m.startFeedPoller(ctx)
+	}
 	if !m.connectLock.TryLock() {
 		zerolog.Ctx(ctx).Error().Msg("Connect called multiple times in parallel")
 		return

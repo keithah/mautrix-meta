@@ -79,6 +79,10 @@ func capID() string {
 	return base
 }
 
+// metaFeedCaps is the read-only capability set for feed mirror rooms.
+// Built in initCaps from the group set.
+var metaFeedCaps *event.RoomFeatures
+
 var metaCaps *event.RoomFeatures
 var metaCapsWithThreads *event.RoomFeatures
 var metaCapsWithE2E *event.RoomFeatures
@@ -229,9 +233,30 @@ func initCaps() {
 
 	metaCaps.BlockUser = true
 	metaCapsWithE2E.BlockUser = true
+
+	metaFeedCaps = metaCapsGroup.Clone()
+	metaFeedCaps.ID += "+feed"
+	metaFeedCaps.Reaction = event.CapLevelRejected
+	metaFeedCaps.Thread = event.CapLevelFullySupported
+	metaFeedCaps.MessageRequest = nil
+	metaFeedCaps.Edit = event.CapLevelRejected
+	metaFeedCaps.Delete = event.CapLevelRejected
+	metaFeedCaps.DeleteForMe = false
+	metaFeedCaps.DeleteChat = false
+	metaFeedCaps.DisappearingTimer = nil
+	metaFeedCaps.MemberActions = nil
+	metaFeedCaps.TypingNotifications = false
+	metaFeedCaps.State = event.StateFeatureMap{
+		event.StateRoomName.Type:   {Level: event.CapLevelRejected},
+		event.StateRoomAvatar.Type: {Level: event.CapLevelRejected},
+	}
 }
 
 func (m *MetaClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
+	if metaid.IsFeedPortalID(portal.ID) {
+		// Feed rooms are one-way mirrors: no requests, edits, or reactions.
+		return metaFeedCaps
+	}
 	switch portal.Metadata.(*metaid.PortalMetadata).ThreadType {
 	case table.COMMUNITY_GROUP:
 		return metaCapsWithThreads

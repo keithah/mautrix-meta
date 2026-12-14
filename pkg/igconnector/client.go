@@ -71,6 +71,7 @@ type IGClient struct {
 	webPushChecking       atomic.Bool
 	webPushCandidates     *exsync.Set[networkid.PortalID]
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
+	feedPollerStarted     atomic.Bool
 	accountStateRechecks  atomic.Int32
 	lastFullReconnect     time.Time
 
@@ -145,6 +146,9 @@ func (ic *IGClient) Connect(ctx context.Context) {
 	defer cancel()
 	ic.stopConnectAttempt.Store(&cancel)
 	ic.ensureIGClient()
+	if ic.Main.Config.Feed.Enabled && ic.feedPollerStarted.CompareAndSwap(false, true) {
+		ic.startIGFeedPoller(ctx)
+	}
 	seqID, seqTS, err := ic.Main.DB.GetIGSeqID(ctx, ic.UserLogin.ID)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get seq ID")

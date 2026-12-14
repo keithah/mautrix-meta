@@ -20,6 +20,13 @@ import (
 )
 
 func (m *MetaClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+	if metaid.IsFeedPortalID(portal.ID) {
+		pmeta, _ := portal.Metadata.(*metaid.PortalMetadata)
+		if pmeta != nil && pmeta.Feed != nil {
+			return m.feedChatInfo(pmeta.Feed), nil
+		}
+		return m.feedChatInfo(&metaid.FeedPortalMetadata{Kind: metaid.FeedKindHome}), nil
+	}
 	meta := portal.Metadata.(*metaid.PortalMetadata)
 	if !meta.ThreadType.IsWhatsApp() {
 		return nil, fmt.Errorf("getting chat info for non-whatsapp threads is not supported")

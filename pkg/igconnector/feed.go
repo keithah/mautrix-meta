@@ -1,0 +1,687 @@
+package igconnector
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/commands"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"go.mau.fi/util/ptr"
+
+	"go.mau.fi/mautrix-meta/pkg/feedcore"
+	"go.mau.fi/mautrix-meta/pkg/feedmedia"
+	"go.mau.fi/mautrix-meta/pkg/igfeed"
+	"go.mau.fi/mautrix-meta/pkg/instameow"
+	"go.mau.fi/mautrix-meta/pkg/metaid"
+)
+
+// errFeedReadOnly is the sentinel wrapped by read-only guards.
+var errFeedReadOnly = fmt.Errorf("feed rooms are read-only")
+
+// cmdFeed is the `!ig feed ...` management handler.
+var cmdFeed = &commands.FullHandler{
+	Func:    fnFeed,
+	Name:    "feed",
+	Aliases: []string{"feeds"},
+	Help: commands.HelpMeta{
+		Section:     commands.HelpSectionChats,
+		Description: "Manage the chronological IG Following feed room. Subcommands: `feed home`, `feed status`, `feed toggle`.",
+		Args:        "[home|status|toggle] ...",
+	},
+	RequiresLogin: true,
+}
+
+// igFeedChatInfo builds static room info for the IG feed portal.
+func (ic *IGClient) igFeedChatInfo() *bridgev2.ChatInfo {
+	name := "IG Home"
+	topic := "Chronological Instagram Following feed (no ads). Read-only feed room."
+	roomType := database.RoomTypeDefault
+	icon := &bridgev2.Avatar{MXC: id.ContentURIString("mxc://maunium.net/JxjlbZUlCPULEeHZSwleUXQv")}
+	members := bridgev2.ChatMemberMap{}
+	if ic.UserLogin != nil {
+		members.Set(bridgev2.ChatMember{
+			EventSender: bridgev2.EventSender{IsFromMe: true},
+			Membership:  event.MembershipJoin,
+		})
+	}
+	return &bridgev2.ChatInfo{
+		Name:           &name,
+		Avatar:         icon,
+		Topic:          &topic,
+		Type:           &roomType,
+		CanBackfill:    true,
+		MessageRequest: ptr.Ptr(false),
+		Members: &bridgev2.ChatMemberList{
+			IsFull:           false,
+			TotalMemberCount: 1,
+			MemberMap:        members,
+		},
+		UserLocal: &bridgev2.UserLocalPortalInfo{},
+	}
+}
+
+// ensureIGFeedPortal gets/creates the feed/home portal row + room.
+func (ic *IGClient) ensureIGFeedPortal(ctx context.Context) (*bridgev2.Portal, *metaid.FeedPortalMetadata, error) {
+	key := networkid.PortalKey{ID: metaid.FeedPortalID(metaid.FeedKindHome, ""), Receiver: ic.UserLogin.ID}
+	portal, err := ic.Main.Bridge.GetPortalByKey(ctx, key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get/create feed portal: %w", err)
+	}
+	pmeta, _ := portal.Metadata.(*metaid.PortalMetadata)
+	if pmeta == nil {
+		return nil, nil, fmt.Errorf("feed portal has no metadata")
+	}
+	if pmeta.Feed == nil {
+		pmeta.Feed = &metaid.FeedPortalMetadata{Kind: metaid.FeedKindHome}
+		if err := portal.Save(ctx); err != nil {
+			return nil, nil, fmt.Errorf("save feed portal metadata: %w", err)
+		}
+	}
+	info := ic.igFeedChatInfo()
+	if portal.MXID == "" {
+		if err := portal.CreateMatrixRoom(ctx, ic.UserLogin, info); err != nil {
+			return nil, nil, fmt.Errorf("create feed room: %w", err)
+		}
+	} else {
+		portal.UpdateInfo(ctx, info, ic.UserLogin, nil, time.Time{})
+	}
+	if portal.MXID != "" {
+		if dp := ic.UserLogin.User.DoublePuppet(ctx); dp != nil {
+			_ = dp.EnsureJoined(ctx, portal.MXID)
+		}
+		if !portal.InSpace {
+			_ = ic.UserLogin.AddPortalToSpace(ctx, portal, &database.UserPortal{
+				UserMXID: ic.UserLogin.UserMXID,
+				LoginID:  ic.UserLogin.ID,
+				Portal:   portal.PortalKey,
+			})
+		}
+	}
+	return portal, pmeta.Feed, nil
+}
+
+// convertIGFeedPost builds the Matrix parts for one post: caption text
+// merges onto the first media part (MergeCaption shape), extra media
+// follow as their own parts, and (profile)/(link) lines close the
+// caption. Failed downloads degrade to bare URL lines on a text part.
+func (ic *IGClient) convertIGFeedPost(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, post igfeed.Post) *bridgev2.ConvertedMessage {
+	// A video post carries its poster as the best image candidate:
+	// deliver the video once (poster ignored), matching FB.
+	var videoURL *igfeed.MediaURL
+	for i := range post.MediaURLs {
+		if post.MediaURLs[i].Kind == "video" && post.MediaURLs[i].URL != "" {
+			videoURL = &post.MediaURLs[i]
+			break
+		}
+	}
+	media := make([]feedmedia.Media, 0, len(post.MediaURLs))
+	for _, mu := range post.MediaURLs {
+		kind := mu.Kind
+		if kind == "" {
+			kind = "image"
+		}
+		if videoURL != nil && kind == "image" {
+			continue // poster of the video above; one part only
+		}
+		media = append(media, feedmedia.Media{
+			URL: mu.URL, Kind: kind, Width: mu.Width, Height: mu.Height,
+			DurationMS:   mu.DurationMS,
+			FileNameHint: post.ID + extHint(kind),
+		})
+	}
+	caption := strings.TrimSpace(post.Caption)
+	profileURL := ""
+	if post.AuthorName != "" {
+		profileURL = "https://www.instagram.com/" + post.AuthorName + "/"
+	}
+	linkLine := profileLinkLine(post.Permalink, profileURL)
+	_ = caption
+	parts := make([]*bridgev2.ConvertedMessagePart, len(media))
+	var partsMu sync.Mutex
+	var fallbackURLs []string
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+	for i, m := range media {
+		wg.Add(1)
+		go func(slot int, m feedmedia.Media) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			part, err := feedmedia.Part(ctx, intent, portal.MXID, m, feedmedia.Options{
+				UserAgent: "Instagram 275.0.0.27.98 Android",
+			})
+			if err != nil {
+				ic.UserLogin.Log.Debug().Err(err).Str("media_url", m.URL).Msg("Feed media re-host failed; linking instead")
+				partsMu.Lock()
+				fallbackURLs = append(fallbackURLs, m.URL)
+				partsMu.Unlock()
+				return
+			}
+			parts[slot] = part
+		}(i, m)
+	}
+	wg.Wait()
+	ordered := parts[:0]
+	for _, part := range parts {
+		if part != nil {
+			ordered = append(ordered, part)
+		}
+	}
+	parts = ordered
+	if len(parts) == 0 {
+		// Text-only (or all downloads failed): (profile) (link) line,
+		// then the caption, then any failed-media URL lines.
+		var lines []string
+		if profileURL != "" && post.Permalink != "" {
+			lines = append(lines, "(profile) "+profileURL+" (link) "+post.Permalink)
+		} else if post.Permalink != "" {
+			lines = append(lines, "(link) "+post.Permalink)
+		}
+		if caption != "" {
+			lines = append(lines, caption)
+		}
+		lines = append(lines, fallbackURLs...)
+		body := strings.Join(lines, "\n")
+		if body == "" {
+			body = "(no media)"
+		}
+		content := &event.MessageEventContent{MsgType: event.MsgText, Body: body}
+		if linkLine != "" {
+			content.Format = event.FormatHTML
+			fb := linkLine
+			if caption != "" {
+				fb += "<br>" + event.TextToHTML(caption)
+			}
+			content.FormattedBody = fb
+		}
+		return &bridgev2.ConvertedMessage{
+			Parts: []*bridgev2.ConvertedMessagePart{{
+				ID:      networkid.PartID("text"),
+				Type:    event.EventMessage,
+				Content: content,
+			}},
+		}
+	}
+	// Stable part IDs (empty IDs collide in the message DB and drop
+	// every part after the first on multi-photo posts).
+	for i, part := range parts {
+		if part.ID == "" {
+			part.ID = networkid.PartID(fmt.Sprintf("media-%d", i))
+		}
+	}
+	// Caption via MergeCaption (sh-twitter shape): media keeps
+	// FileName=filename, Body=caption. Hand-setting Body with
+	// FileName="" gets wiped by EnsureHasHTML downstream.
+	var lines []string
+	if profileURL != "" && post.Permalink != "" {
+		lines = append(lines, "(profile) "+profileURL+" (link) "+post.Permalink)
+	} else if post.Permalink != "" {
+		lines = append(lines, "(link) "+post.Permalink)
+	}
+	if caption != "" {
+		lines = append(lines, caption)
+	}
+	lines = append(lines, fallbackURLs...)
+	textBody := strings.Join(lines, "\n")
+	if textBody != "" {
+		textContent := &event.MessageEventContent{MsgType: event.MsgText, Body: textBody}
+		if linkLine != "" {
+			textContent.Format = event.FormatHTML
+			fb := linkLine
+			if caption != "" {
+				fb += "<br>" + event.TextToHTML(caption)
+			}
+			textContent.FormattedBody = fb
+		}
+		textPart := &bridgev2.ConvertedMessagePart{
+			ID:      networkid.PartID("text"),
+			Type:    event.EventMessage,
+			Content: textContent,
+		}
+		parts[0] = bridgev2.MergeCaption(textPart, parts[0])
+	}
+	return &bridgev2.ConvertedMessage{Parts: parts}
+}
+
+func extHint(kind string) string {
+	if kind == "video" {
+		return ".mp4"
+	}
+	return ".jpg"
+}
+
+// profileLinkLine renders the "(profile) (link)" anchor line (HTML).
+func profileLinkLine(permalink, profileURL string) string {
+	var parts []string
+	if profileURL != "" {
+		parts = append(parts, `<a href="`+html.EscapeString(profileURL)+`">(profile)</a>`)
+	}
+	if permalink != "" {
+		parts = append(parts, `<a href="`+html.EscapeString(permalink)+`">(link)</a>`)
+	}
+	return strings.Join(parts, " ")
+}
+
+// primeFeedGhost best-effort primes a feed author's ghost with the
+// name/avatar from the feed payload, so messages show real sender icons
+// instead of fallback initials.
+func (ic *IGClient) primeFeedGhost(ctx context.Context, authorID int64, name, avatarURL string) {
+	if authorID == 0 || (name == "" && avatarURL == "") {
+		return
+	}
+	ghost, err := ic.Main.Bridge.GetGhostByID(ctx, metaid.MakeIGUserID(authorID))
+	if err != nil || ghost == nil {
+		return
+	}
+	if name != "" && (ghost.Name != name || !ghost.NameSet) {
+		ghost.UpdateName(ctx, name)
+	}
+	if avatarURL != "" && ghost.AvatarMXC == "" {
+		ghost.UpdateAvatar(ctx, &bridgev2.Avatar{
+			ID: networkid.AvatarID("feed:" + avatarURL),
+			Get: func(ctx context.Context) ([]byte, error) {
+				return mediadl.DownloadAvatar(ctx, avatarURL)
+			},
+		})
+	}
+}
+
+func (ic *IGClient) convertIGFeedComment(c igfeed.Comment) *bridgev2.ConvertedMessage {
+	text := c.Text
+	if strings.TrimSpace(text) == "" {
+		text = "(no text)"
+	}
+	content := &event.MessageEventContent{
+		MsgType: event.MsgText,
+		Body:    text,
+	}
+	return &bridgev2.ConvertedMessage{
+		Parts: []*bridgev2.ConvertedMessagePart{{
+			ID:      networkid.PartID("text"),
+			Type:    event.EventMessage,
+			Content: content,
+		}},
+	}
+}
+
+// igFeedMessageID scopes media ids per portal (home keeps the bare pk).
+func igFeedMessageID(portalID networkid.PortalID, pk string) networkid.MessageID {
+	if portalID == "feed/home" || portalID == "" {
+		return networkid.MessageID(pk)
+	}
+	return networkid.MessageID(string(portalID) + "/" + pk)
+}
+
+func parseIGID(s string) int64 {
+	n, _ := strconv.ParseInt(s, 10, 64)
+	return n
+}
+
+// deliverIGPost queues one post (+ comments thread) into the portal.
+func (ic *IGClient) deliverIGPost(ctx context.Context, portal *bridgev2.Portal, post igfeed.Post) error {
+	ic.primeFeedGhost(ctx, parseIGID(post.AuthorID), post.AuthorName, post.AuthorAvatarURL)
+	portalKey := portal.PortalKey
+	msgID := igFeedMessageID(portal.ID, post.ID)
+	sender := bridgev2.EventSender{Sender: metaid.MakeIGUserID(parseIGID(post.AuthorID))}
+	converted := ic.convertIGFeedPost(ctx, portal, ic.Main.Bridge.Bot, post)
+	evt := &simplevent.PreConvertedMessage{
+		EventMeta: simplevent.EventMeta{
+			Type:        bridgev2.RemoteEventMessage,
+			PortalKey:   portalKey,
+			Sender:      sender,
+			Timestamp:   post.CreatedAt,
+			StreamOrder: post.CreatedAt.UnixMilli(),
+		},
+		ID:   msgID,
+		Data: converted,
+	}
+	res := ic.UserLogin.QueueRemoteEvent(evt)
+	if !res.Success {
+		return fmt.Errorf("queue post %s: %s", post.ID, res.Error)
+	}
+	if !ic.Client.HasNativeSession() {
+		return nil
+	}
+	commentsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	page, err := ic.Client.FetchMediaCommentsPage(commentsCtx, post.ID, "", "")
+	cancel()
+	if err != nil {
+		ic.UserLogin.Log.Warn().Err(err).Str("media_id", post.ID).Msg("Failed to fetch IG comments for feed post")
+		return nil
+	}
+	// Cap the fan-out: one poll page must not flood the portal channel
+	// (posts + comments + ghost creation per author). 15 top-level is the
+	// API's first page; deliver at most that many, replies included.
+	if len(page.Comments) > 15 {
+		page.Comments = page.Comments[:15]
+	}
+	for _, c := range page.Comments {
+		ic.primeFeedGhost(ctx, parseIGID(c.AuthorID), c.AuthorName, c.AuthorAvatarURL)
+		cid := networkid.MessageID(string(msgID) + "#" + c.PK)
+		conv := ic.convertIGFeedComment(c)
+		root := msgID
+		conv.ThreadRoot = &root
+		cevt := &simplevent.PreConvertedMessage{
+			EventMeta: simplevent.EventMeta{
+				Type:        bridgev2.RemoteEventMessage,
+				PortalKey:   portalKey,
+				Sender:      bridgev2.EventSender{Sender: metaid.MakeIGUserID(parseIGID(c.AuthorID))},
+				Timestamp:   c.CreatedAt,
+				StreamOrder: c.CreatedAt.UnixMilli(),
+			},
+			ID:   cid,
+			Data: conv,
+		}
+		if cres := ic.UserLogin.QueueRemoteEvent(cevt); !cres.Success {
+			continue
+		}
+		if c.ChildCommentCount > 0 {
+			rCtx, rCancel := context.WithTimeout(ctx, 30*time.Second)
+			replies, _, _, rErr := ic.Client.FetchChildCommentsPage(rCtx, post.ID, c.PK, "")
+			rCancel()
+			if rErr != nil {
+				continue
+			}
+			for _, r := range replies {
+				rid := networkid.MessageID(string(msgID) + "#" + r.PK)
+				rconv := ic.convertIGFeedComment(r)
+				parent := msgID
+				rconv.ThreadRoot = &parent
+				revt := &simplevent.PreConvertedMessage{
+					EventMeta: simplevent.EventMeta{
+						Type:        bridgev2.RemoteEventMessage,
+						PortalKey:   portalKey,
+						Sender:      bridgev2.EventSender{Sender: metaid.MakeIGUserID(parseIGID(r.AuthorID))},
+						Timestamp:   r.CreatedAt,
+						StreamOrder: r.CreatedAt.UnixMilli(),
+					},
+					ID:   rid,
+					Data: rconv,
+				}
+				ic.UserLogin.QueueRemoteEvent(revt)
+			}
+		}
+	}
+	return nil
+}
+
+// pollIGFeedPortal runs one poll cycle for the IG feed portal.
+func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) error {
+	if meta.Disabled {
+		return nil
+	}
+	ic.ensureIGClient()
+	if ic.Client == nil || !ic.Client.HasNativeSession() {
+		meta.LastError = "no native IG session (feed requires the native Android login)"
+		_ = portal.Save(ctx)
+		return fmt.Errorf("no native IG session (feed requires the native Android login)")
+	}
+	postsByKey := map[string]igfeed.Post{}
+	fetch := func(cursor string) (feedcore.Page, error) {
+		posts, next, more, err := ic.Client.FetchTimelinePage(ctx, igfeedFollowingOptions(cursor))
+		if err != nil {
+			return feedcore.Page{}, err
+		}
+		items := make([]feedcore.Item, 0, len(posts))
+		for _, p := range posts {
+			items = append(items, feedcore.Item{Key: p.ID, CreatedAt: p.CreatedAt})
+			postsByKey[p.ID] = p
+		}
+		return feedcore.Page{Items: items, EndCursor: next, HasNext: more}, nil
+	}
+	startCursor := ""
+	if meta.CatchingUp {
+		startCursor = meta.NextCursor
+	}
+	var wmTime time.Time
+	if meta.LastPostTimeMS > 0 {
+		wmTime = time.UnixMilli(meta.LastPostTimeMS)
+	}
+	res := feedcore.Collect(fetch, startCursor, meta.LastPostID, wmTime, 3)
+	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", ic.Client.HasNativeSession()).Msg("IG feed poll collected")
+	// Persist catch-up state now; the watermark advances per delivered
+	// item below, so a blocked/crashed delivery resumes mid-batch instead
+	// of skipping the window (bridgev2 message-id dedupe covers overlap).
+	if res.Reason.Completed() {
+		meta.CatchingUp = false
+		meta.NextCursor = ""
+	} else {
+		meta.CatchingUp = true
+		meta.NextCursor = res.ResumeCursor
+	}
+	if res.Reason == feedcore.StopError {
+		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
+		_ = portal.Save(ctx)
+		return nil
+	}
+	meta.LastError = ""
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save feed state: %w", err)
+	}
+	delivered := 0
+	_, _, _, derr := feedcore.DeliverAll(res.Collected, func(it feedcore.Item) error {
+		post, ok := postsByKey[it.Key]
+		if !ok {
+			return fmt.Errorf("post %s missing from fetched pages", it.Key)
+		}
+		if err := ic.deliverIGPost(ctx, portal, post); err != nil {
+			return err
+		}
+		delivered++
+		meta.LastPostID = it.Key
+		meta.LastPostTimeMS = it.CreatedAt.UnixMilli()
+		if err := portal.Save(ctx); err != nil {
+			return fmt.Errorf("save watermark after %s: %w", it.Key, err)
+		}
+		return nil
+	})
+	if derr != nil {
+		ic.UserLogin.Log.Warn().Err(derr).Msg("IG feed delivery partially failed (watermark at last delivered item; next poll resumes)")
+	}
+	// Re-save in case delivery observers touched metadata; harmless if not.
+	_ = portal.Save(ctx)
+	return nil
+}
+
+// igfeedFollowingOptions builds the chronological Following timeline options.
+func igfeedFollowingOptions(cursor string) instameow.TimelineOptions {
+	return instameow.TimelineOptions{
+		MaxID:            cursor,
+		PaginationSource: "following",
+		Variant:          "following",
+	}
+}
+
+func (ic *IGClient) pollIGFeedPortalLogged(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) {
+	if err := ic.pollIGFeedPortal(ctx, portal, meta); err != nil {
+		ic.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("IG feed poll failed")
+	}
+}
+
+// startIGFeedPoller runs the per-login ticker.
+func (ic *IGClient) startIGFeedPoller(ctx context.Context) {
+	if !ic.Main.Config.Feed.Enabled {
+		return
+	}
+	// Connect's ctx is cancelled when the login disconnects/reconnects;
+	// detach so the ticker survives reconnects (polls no-op while logged
+	// out via the native-session gate).
+	runCtx := context.WithoutCancel(ctx)
+	go func() {
+		// First poll immediately so a fresh deploy/room shows content
+		// without waiting a full interval.
+		ic.pollAllIGFeedPortals(runCtx)
+		interval := ic.Main.Config.Feed.Interval()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				ic.pollAllIGFeedPortals(runCtx)
+			}
+		}
+	}()
+}
+
+func (ic *IGClient) pollAllIGFeedPortals(ctx context.Context) {
+	portals, err := ic.Main.Bridge.DB.Portal.GetAll(ctx)
+	if err != nil {
+		ic.UserLogin.Log.Warn().Err(err).Msg("Failed to list portals for IG feed poll")
+		return
+	}
+	ic.UserLogin.Log.Debug().Int("portals", len(portals)).Msg("IG feed poll cycle start")
+	for _, p := range portals {
+		if !metaid.IsFeedPortalID(p.PortalKey.ID) {
+			continue
+		}
+		portal, err := ic.Main.Bridge.GetPortalByKey(ctx, p.PortalKey)
+		if err != nil {
+			continue
+		}
+		pmeta, _ := portal.Metadata.(*metaid.PortalMetadata)
+		if pmeta == nil || pmeta.Feed == nil || pmeta.Feed.Disabled {
+			continue
+		}
+		ic.pollIGFeedPortalLogged(ctx, portal, pmeta.Feed)
+	}
+}
+
+// --- commands ---
+
+func igFeedClient(ce *commands.Event) *IGClient {
+	var login *bridgev2.UserLogin
+	if ce.Portal != nil {
+		var err error
+		login, _, err = ce.Portal.FindPreferredLogin(ce.Ctx, ce.User, false)
+		if err != nil {
+			login = nil
+		}
+	}
+	if login == nil && ce.User != nil {
+		login = ce.User.GetDefaultLogin()
+	}
+	if login == nil {
+		return nil
+	}
+	cli, _ := login.Client.(*IGClient)
+	return cli
+}
+
+func fnFeed(ce *commands.Event) {
+	sub := ""
+	if len(ce.Args) > 0 {
+		sub = strings.ToLower(ce.Args[0])
+	}
+	switch sub {
+	case "home":
+		fnIGFeedHome(ce)
+	case "status":
+		fnIGFeedStatus(ce)
+	case "toggle":
+		fnIGFeedToggle(ce)
+	case "reset":
+		fnIGFeedReset(ce)
+	default:
+		ce.Reply("Usage: `!ig feed home`, `!ig feed status`, `!ig feed toggle`, `!ig feed reset` (delete + rebuild this feed room)")
+	}
+}
+
+func fnIGFeedHome(ce *commands.Event) {
+	cli := igFeedClient(ce)
+	if cli == nil {
+		ce.Reply("Not logged in")
+		return
+	}
+	portal, meta, err := cli.ensureIGFeedPortal(ce.Ctx)
+	if err != nil {
+		ce.Log.Err(err).Msg("Failed to ensure IG feed portal")
+		ce.Reply(fmt.Sprintf("Failed to create IG Home feed room: %v", err))
+		return
+	}
+	room := portal.MXID
+	if room == "" {
+		room = "(room pending)"
+	}
+	ce.Reply(fmt.Sprintf("IG Home feed room: %s (last post %s, errors: %s)", room, meta.LastPostID, meta.LastError))
+	go cli.pollIGFeedPortalLogged(ce.Ctx, portal, meta)
+}
+
+// fnIGFeedReset deletes the feed room and its portal row so the next
+// poll recreates it from scratch. Used to clear a room that was
+// populated by a broken build (duplicate or text-less messages).
+func fnIGFeedReset(ce *commands.Event) {
+	cli := igFeedClient(ce)
+	if cli == nil {
+		ce.Reply("Not logged in")
+		return
+	}
+	if ce.Portal == nil {
+		ce.Reply("Run this inside the feed room you want to rebuild")
+		return
+	}
+	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)
+	if meta == nil || meta.Feed == nil {
+		ce.Reply("This is not a feed room — run this inside a feed room")
+		return
+	}
+	mxid := ce.Portal.MXID
+	ce.Reply("Deleting this room and rebuilding it from the feed. This takes a minute or two.")
+	if mxid != "" {
+		if dp := cli.UserLogin.User.DoublePuppet(ce.Ctx); dp != nil {
+			if err := dp.DeleteRoom(ce.Ctx, mxid, false); err != nil {
+				ce.Log.Warn().Err(err).Msg("Failed to delete feed room during reset")
+			}
+		}
+	}
+	if err := ce.Portal.Delete(ce.Ctx); err != nil {
+		ce.Reply(fmt.Sprintf("Failed to delete the feed portal: %v", err))
+		return
+	}
+	// Recreate immediately so the user does not have to wait for the tick.
+	if _, _, err := cli.ensureIGFeedPortal(ce.Ctx); err != nil {
+		ce.Log.Warn().Err(err).Msg("Failed to recreate feed portal after reset")
+	}
+}
+
+func fnIGFeedStatus(ce *commands.Event) {
+	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)
+	if meta == nil || meta.Feed == nil {
+		ce.Reply("This is not a feed room — run this inside a feed room")
+		return
+	}
+	fm := meta.Feed
+	ce.Reply(fmt.Sprintf("Feed room: last_post=%s catching_up=%v disabled=%v last_error=%q",
+		fm.LastPostID, fm.CatchingUp, fm.Disabled, fm.LastError))
+}
+
+func fnIGFeedToggle(ce *commands.Event) {
+	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)
+	if meta == nil || meta.Feed == nil {
+		ce.Reply("This is not a feed room — run this inside a feed room")
+		return
+	}
+	meta.Feed.Disabled = !meta.Feed.Disabled
+	if err := ce.Portal.Save(ce.Ctx); err != nil {
+		ce.Reply(fmt.Sprintf("Failed to save state: %v", err))
+		return
+	}
+	state := "enabled"
+	if meta.Feed.Disabled {
+		state = "disabled"
+	}
+	ce.Reply(fmt.Sprintf("Feed polling %s for this room", state))
+}

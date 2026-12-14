@@ -24,6 +24,8 @@ import (
 
 	up "go.mau.fi/util/configupgrade"
 	"gopkg.in/yaml.v3"
+
+	"go.mau.fi/mautrix-meta/pkg/feedconfig"
 )
 
 //go:embed example-config.yaml
@@ -49,6 +51,9 @@ type Config struct {
 	LogRedactedLoginResponses bool `yaml:"log_redacted_login_responses"`
 
 	ThreadBackfill ThreadBackfillConfig `yaml:"thread_backfill"`
+
+	// Feed mirrors the chronological IG Following feed into a read-only room.
+	Feed feedconfig.FeedConfig `yaml:"feed"`
 }
 
 type ThreadBackfillConfig struct {
@@ -91,6 +96,9 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Int, "thread_backfill", "batch_count")
 	helper.Copy(up.Str|up.Int, "thread_backfill", "batch_delay")
 	helper.Copy(up.Int, "thread_backfill", "max_concurrent")
+	helper.Copy(up.Bool, "feed", "enabled")
+	helper.Copy(up.Int, "feed", "poll_interval_secs")
+	helper.Copy(up.Str, "feed", "doc_ids")
 }
 
 func (ic *IGConnector) GetConfig() (string, any, up.Upgrader) {

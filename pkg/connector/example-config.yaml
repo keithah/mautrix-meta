@@ -45,3 +45,19 @@ thread_backfill:
   batch_count: -1
   # Delay between fetching each batch of threads (to avoid rate limiting)
   batch_delay: 2s
+
+# Chronological feed mirror rooms (FB Home + FB group walls, no ads).
+# Read-only rooms; create them with `!fb feed home` / `!fb feed group <id>`
+# from the management room. Disabled unless enabled is true.
+feed:
+  enabled: false
+  # Poll cadence in seconds (0 = 120s default).
+  poll_interval_secs: 900
+  # Optional doc_id overrides when Meta rotates them, comma separated
+  # "QueryName=doc_id". Empty = built-in defaults.
+  doc_ids: ""
+  # FB group ids to mirror from startup, "id=name" pairs (muted, space-only).
+  group_ids: ""
+  # FB group ids whose rooms live in the main inbox (unmuted) instead
+  # of space-only + muted. Comma-separated bare ids.
+  group_inbox_ids: ""

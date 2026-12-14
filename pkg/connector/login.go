@@ -247,6 +247,11 @@ func loginWithCookies(
 	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
 		loginUA = req.Header.Get("User-Agent")
 	}
+	if loginUA == "" {
+		loginUA = c.GetUserAgent()
+	} else {
+		c.SetUserAgent(loginUA)
+	}
 	ul, err := bridgeUser.NewLogin(ctx, &database.UserLogin{
 		ID:         loginID,
 		RemoteName: user.GetName(),
@@ -296,6 +301,12 @@ func (m *MessengerHistoryLogin) submitWebCookies(ctx context.Context, conn *Meta
 		strCookiesCopy[cookies.MetaCookieName(key)] = val
 	}
 	c.UpdateValues(strCookiesCopy)
+	// The cookies were minted by the browser that submitted them;
+	// record its user agent on the jar so every later request keeps
+	// identifying as that browser (see useragent.BrowserIdentity).
+	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
+		c.SetUserAgent(req.Header.Get("User-Agent"))
+	}
 
 	missingCookies := c.GetMissingCookieNames()
 	if len(missingCookies) > 0 {
