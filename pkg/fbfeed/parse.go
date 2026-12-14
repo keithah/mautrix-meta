@@ -117,6 +117,14 @@ type fbMedia struct {
 		Width  int    `json:"width"`
 		Height int    `json:"height"`
 	} `json:"viewer_image"`
+	// Forwarded/shared posts: the attachment media is a
+	// GenericAttachmentMedia stub whose only image is the share
+	// preview in flexible_height_share_image.
+	FlexibleHeightShareImage struct {
+		URI    string `json:"uri"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	} `json:"flexible_height_share_image"`
 	Video struct {
 		PlayableURL string `json:"playable_url"`
 	} `json:"video"`
@@ -170,7 +178,8 @@ type storyNode struct {
 			TotalCount int `json:"total_count"`
 		} `json:"comment_count"`
 	} `json:"feedback"`
-	Attachments   []fbAttachment `json:"attachments"`
+	AttachedStory json.RawMessage `json:"attached_story"`
+	Attachments   []fbAttachment  `json:"attachments"`
 	CometSections struct {
 		Content struct {
 			Story struct {
@@ -343,6 +352,24 @@ func parseStoryNode(raw json.RawMessage) (Post, bool) {
 	for _, att := range n.CometSections.Content.Story.Attachments {
 		addAtt(att)
 	}
+	// Forwarded posts may nest the original story under
+	// attached_story; collect its media too (seenMedia dedupes
+	// overlap with the outer attachment).
+	if len(n.AttachedStory) > 0 && string(n.AttachedStory) != "null" {
+		if inner, ok := parseStoryNode(n.AttachedStory); ok {
+			for _, mi := range inner.MediaItems {
+				if !seenMedia[mi.URL] {
+					seenMedia[mi.URL] = true
+					p.MediaItems = append(p.MediaItems, mi)
+					if mi.Kind == "video" {
+						p.VideoURLs = append(p.VideoURLs, mi.URL)
+					} else {
+						p.ImageURLs = append(p.ImageURLs, mi.URL)
+					}
+				}
+			}
+		}
+	}
 	// Album posts (2+ photos): the top-level attachment's media is a
 	// bare {__typename,id} stub; every photo lives under
 	// styles.attachment.all_subattachments.nodes[].media. Walk those
@@ -440,7 +467,7 @@ func mediaDedupeKey(item MediaItem, mediaID string) string {
 
 func collectAttachmentMedia(att fbAttachment, p *Post, seenMedia map[string]bool) {
 	md := att.Styles.Attachment.Media
-	if md.Typename == "" && md.URL == "" && len(md.VideoDeliveryResponseFragment.Result.ProgressiveURLs) == 0 && md.PhotoImage == nil && md.Image.URI == "" && md.ViewerImage.URI == "" && md.Photo.Image.URI == "" && md.Permalink == "" {
+	if md.Typename == "" && md.URL == "" && len(md.VideoDeliveryResponseFragment.Result.ProgressiveURLs) == 0 && md.PhotoImage == nil && md.Image.URI == "" && md.ViewerImage.URI == "" && md.Photo.Image.URI == "" && md.Permalink == "" && md.FlexibleHeightShareImage.URI == "" {
 		md = att.Media // bare-media story attachment shape
 	}
 	var item MediaItem
@@ -471,6 +498,11 @@ func collectAttachmentMedia(att fbAttachment, p *Post, seenMedia map[string]bool
 		item.Kind = "image"
 		item.URL = md.Photo.Image.URI
 		item.Width, item.Height = md.Photo.Image.Width, md.Photo.Image.Height
+	case md.FlexibleHeightShareImage.URI != "":
+		// Shared/forwarded post preview image.
+		item.Kind = "image"
+		item.URL = md.FlexibleHeightShareImage.URI
+		item.Width, item.Height = md.FlexibleHeightShareImage.Width, md.FlexibleHeightShareImage.Height
 	case md.ViewerImage.URI != "" || md.Image.URI != "":
 		// Live single-photo / album-node media: prefer the
 		// full-size viewer_image rendition, fall back to image.

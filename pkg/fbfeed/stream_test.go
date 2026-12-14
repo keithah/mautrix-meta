@@ -182,6 +182,20 @@ func TestReelMediaDedupedByID(t *testing.T) {
 	}
 }
 
+func TestSharedPostShareImage(t *testing.T) {
+	// Forwarded/shared posts: attachment media is a
+	// GenericAttachmentMedia stub; the image lives in
+	// flexible_height_share_image (seen live 2026-12-14).
+	feed := `{"data": {"viewer": {"news_feed": {"edges": [{"node": {"__typename": "Story", "post_id": "s1", "creation_time": 1797197000, "actors": [{"id": "1", "name": "Cloi Best"}], "message": {"text": ""}, "wwwURL": "https://www.facebook.com/cloi/posts/s1", "feedback": {"id": "fb-s1", "comment_count": {"total_count": 0}}, "attachments": [{"media": {"__typename": "GenericAttachmentMedia", "id": "abc"}, "styles": {"__typename": "StoryAttachmentShareAdStyleRender", "attachment": {"media": {"__typename": "GenericAttachmentMedia", "flexible_height_share_image": {"uri": "https://cdn.example/share.png", "width": 640, "height": 640}}}}}]}}], "page_info": {"end_cursor": "E", "has_next_page": false}}}}}`
+	posts, _, err := ParseGroupFeed([]byte(feed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 || len(posts[0].MediaItems) != 1 || posts[0].MediaItems[0].URL != "https://cdn.example/share.png" {
+		t.Fatalf("want 1 post with share image, got %+v", posts)
+	}
+}
+
 // A group story whose destination is nested rather than top-level must still
 // be recognised as a group post, so it never lands in the Home room.
 func TestGroupStoryIdentifiedFromPermalink(t *testing.T) {
