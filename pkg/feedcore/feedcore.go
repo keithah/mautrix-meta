@@ -215,7 +215,11 @@ func isAtOrBeforeWatermark(it Item, wmKey string, wmTime time.Time) bool {
 	if it.Key == wmKey {
 		return true
 	}
-	return !it.CreatedAt.After(wmTime)
+	// Strictly older only: post timestamps are whole seconds, so two
+	// distinct posts can share the watermark's second. Treating "equal"
+	// as at-or-before silently dropped every post that followed the
+	// watermark within that second.
+	return it.CreatedAt.Before(wmTime)
 }
 
 func sortOldestFirst(items []Item) []Item {

@@ -249,7 +249,9 @@ func loginWithCookies(
 	}
 	if loginUA == "" {
 		loginUA = c.GetUserAgent()
-	} else {
+	} else if strings.Contains(loginUA, "Mozilla/") {
+		// Same rule as the cookie submit: only a browser user agent may
+		// become the session identity.
 		c.SetUserAgent(loginUA)
 	}
 	ul, err := bridgeUser.NewLogin(ctx, &database.UserLogin{

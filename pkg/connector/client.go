@@ -57,6 +57,8 @@ type MetaClient struct {
 	lastCookieSave       time.Time
 	lastCookieSnapshot   string
 	lastCookieSession    string
+	messagixLock         sync.Mutex
+	loadMessagesDone     atomic.Bool
 	lastContactAvatarTry map[string]time.Time
 	connectLock          sync.Mutex
 	pushRegistrationLock sync.Mutex
@@ -159,6 +161,11 @@ var (
 )
 
 func (m *MetaClient) ensureMessagixClient() {
+	// Connect calls this before taking connectLock, and the feed poller
+	// calls it too: without the lock two clients (and two cookie hooks)
+	// can be built from the same login.
+	m.messagixLock.Lock()
+	defer m.messagixLock.Unlock()
 	if m.LoginMeta.Cookies != nil && m.Client == nil {
 		m.LoginMeta.Cookies.Platform = m.LoginMeta.Platform
 		m.Client = messagix.NewClient(
@@ -317,7 +324,11 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 	}
 	m.initialTableHandled.Store(false)
 	m.permanentErrored.Store(false)
+	m.loadMessagesDone.Store(false)
 	currentUser, initialTable, err := cli.LoadMessagesPage(ctx)
+	if err == nil {
+		m.loadMessagesDone.Store(true)
+	}
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to load messages page")
 		if stopPeriodicReconnect := m.stopPeriodicReconnect.Swap(nil); stopPeriodicReconnect != nil {

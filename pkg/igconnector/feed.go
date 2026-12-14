@@ -455,10 +455,23 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", ic.Client.HasNativeSession()).Msg("IG feed poll collected")
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
+		// Restart from the head rather than retrying a cursor the
+		// server no longer accepts; delivered posts are deduped.
+		meta.CatchingUp = false
+		meta.NextCursor = ""
+		meta.CatchUpRounds = 0
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
 		_ = portal.Save(ctx)
 		return nil
 	}
 	meta.LastError = ""
+	if !res.Reason.Completed() {
+		// Persist where the scan resumes before any watermark write, so
+		// a restart mid-delivery cannot skip the pages in between.
+		meta.CatchingUp = true
+		meta.NextCursor = res.ResumeCursor
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
+	}
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save feed state: %w", err)
 	}

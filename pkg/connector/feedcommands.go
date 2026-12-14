@@ -110,6 +110,10 @@ func fnFeedHome(ce *commands.Event) {
 }
 
 func fnFeedGroup(ce *commands.Event, args []string) {
+	if cli := feedClient(ce); cli != nil && !cli.Main.Config.Feed.Enabled {
+		ce.Reply("Feed mirroring is disabled (set `feed.enabled: true` in the config and restart)")
+		return
+	}
 	cli := feedClient(ce)
 	if cli == nil {
 		ce.Reply("Not logged in")
@@ -164,6 +168,10 @@ func fnFeedGroup(ce *commands.Event, args []string) {
 // fnFeedGroupAll creates (or reuses) one feed room per joined group:
 // every FB group gets its own room, group posts never land in FB Home.
 func fnFeedGroupAll(ce *commands.Event, cli *MetaClient) {
+	if !cli.Main.Config.Feed.Enabled {
+		ce.Reply("Feed mirroring is disabled (set `feed.enabled: true` in the config and restart)")
+		return
+	}
 	groups, err := cli.fbFeedFetcher().FetchJoinedGroups(ce.Ctx)
 	if err != nil {
 		ce.Log.Err(err).Msg("Failed to list joined groups for feed group all")
@@ -208,6 +216,11 @@ func fnFeedGroupAll(ce *commands.Event, cli *MetaClient) {
 	go func() {
 		ctx := context.WithoutCancel(ce.Ctx)
 		for i, item := range pending {
+			if cli.Client == nil || !cli.feedPollerStarted.Load() {
+				// The login disconnected (or the poller stopped): this
+				// batch has no session to poll with.
+				return
+			}
 			if i > 0 {
 				select {
 				case <-ctx.Done():
@@ -537,6 +550,16 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 	m.feedPollerCancel.Store(&cancel)
 	go func() {
 		defer cancel()
+		// Feed polling shares the HTTP client with the connect path's
+		// initial inbox load; wait for that to finish rather than
+		// calling LoadMessagesPage concurrently with it.
+		for i := 0; i < 60 && !m.loadMessagesDone.Load(); i++ {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+		}
 		m.ensureConfiguredFeedGroups(runCtx)
 		m.pollAllFeedPortals(runCtx)
 		interval := m.Main.Config.Feed.Interval()

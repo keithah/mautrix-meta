@@ -317,6 +317,16 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 	}
 	commentsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	comments, _, err := fetcher.FetchComments(commentsCtx, post.FeedbackID, loc, "")
+	if err != nil {
+		// A transient comment failure must not cost the post its thread
+		// for ever: the post is delivered now and the watermark moves
+		// past it, so this is the only attempt.
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+		comments, _, err = fetcher.FetchComments(commentsCtx, post.FeedbackID, loc, "")
+	}
 	cancel()
 	if err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("post_id", post.PostID).Msg("Failed to fetch comments for feed post")
@@ -452,11 +462,27 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Msg("FB feed poll collected")
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
+		// Do not keep retrying a resume cursor the server rejects: the
+		// next poll starts at the head again (delivered posts are
+		// deduped) instead of never seeing anything newer.
+		meta.CatchingUp = false
+		meta.NextCursor = ""
+		meta.CatchUpRounds = 0
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
 		_ = portal.Save(ctx)
 		return nil
 	}
 	meta.LastError = ""
 	meta.LastPolledMS = time.Now().UnixMilli()
+	if !res.Reason.Completed() {
+		// Record where this scan resumes from, together with the floor
+		// it filters against, *before* any per-post watermark write: a
+		// restart mid-delivery then resumes the same scan instead of
+		// jumping to the newest page and skipping the pages in between.
+		meta.CatchingUp = true
+		meta.NextCursor = res.ResumeCursor
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
+	}
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save feed state: %w", err)
 	}

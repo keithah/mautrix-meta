@@ -116,3 +116,41 @@ func TestCollectResumeNeedsTheFloorWatermark(t *testing.T) {
 		t.Fatalf("floor scan collected=%+v", withFloor.Collected)
 	}
 }
+
+// Posts are timestamped in whole seconds, so two distinct posts can share
+// the watermark's second. Treating "equal" as already-seen dropped the
+// second one for ever.
+func TestCollectKeepsSameSecondPosts(t *testing.T) {
+	same := time.UnixMilli(1_797_000_000_000)
+	pages := map[string]Page{
+		"": {Items: []Item{
+			{Key: "postB", CreatedAt: same},
+			{Key: "postA", CreatedAt: same}, // the watermark itself
+			{Key: "older", CreatedAt: same.Add(-time.Second)},
+		}},
+	}
+	fetch := func(cursor string) (Page, error) { return pages[cursor], nil }
+	res := Collect(fetch, "", "postA", same, 1)
+	var keys []string
+	for _, it := range res.Collected {
+		keys = append(keys, it.Key)
+	}
+	if len(keys) != 1 || keys[0] != "postB" {
+		t.Fatalf("collected %v, want [postB] (postA is the watermark, older is behind it)", keys)
+	}
+}
+
+// A post whose timestamp is exactly the watermark's must not be dropped
+// when it is older by id but newer in the feed order is impossible; the
+// strictness that matters is that the watermark itself is the only skip.
+func TestCollectSkipsWatermarkNotWholeSecond(t *testing.T) {
+	ts := time.UnixMilli(1_797_000_100_000)
+	pages := map[string]Page{
+		"": {Items: []Item{{Key: "newer", CreatedAt: ts.Add(time.Second)}, {Key: "wm", CreatedAt: ts}}},
+	}
+	fetch := func(cursor string) (Page, error) { return pages[cursor], nil }
+	res := Collect(fetch, "", "wm", ts, 1)
+	if len(res.Collected) != 1 || res.Collected[0].Key != "newer" {
+		t.Fatalf("collected %+v, want [newer]", res.Collected)
+	}
+}
