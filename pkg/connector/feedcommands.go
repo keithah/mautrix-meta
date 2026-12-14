@@ -621,15 +621,11 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 	if !m.Main.Config.Feed.Enabled {
 		return
 	}
-	// A reconnect builds a new client; the previous poller keeps
-	// running against the old one and would double-poll every room.
-	// Cancel any predecessor before starting this login's poller.
-	if old := m.feedPollerCancel.Swap(nil); old != nil && *old != nil {
-		(*old)()
-	}
-	// Connect already created and stored this run's cancellable
-	// context synchronously, before any blocking call. Do NOT wrap
-	// it in WithoutCancel here: that would sever Disconnect's cancel.
+	// Connect created and stored this run's cancellable context
+	// synchronously, and Disconnect (stopFeedPoller) cancels and waits
+	// for it. Do NOT swap it out here: that would cancel the very
+	// context this run is about to use, so the goroutine would exit
+	// before its first poll and the feed would silently stop.
 	runCtx := ctx
 	donePtr := m.feedPollerDone.Load()
 	go func() {
