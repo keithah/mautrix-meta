@@ -344,6 +344,15 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 			byParent[c.ParentID] = append(byParent[c.ParentID], c)
 		}
 	}
+	// A new post un-archives a space-only room on the server, so
+	// re-assert placement now that this post (and its thread, queued
+	// below) has landed — otherwise the room sits in the inbox until
+	// the next poll cycle.
+	defer func() {
+		if meta.Kind == metaid.FeedKindGroup {
+			m.assertFeedGroupPlacementNow(context.WithoutCancel(ctx), portal, meta)
+		}
+	}()
 	// Inline replies arrive in the same page as their parent; they are
 	// flattened under the post root like the fetched depth-1 ones so a
 	// reply preview is never silently dropped.
