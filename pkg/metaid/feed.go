@@ -46,6 +46,9 @@ type FeedPortalMetadata struct {
 	// live watermark every one of them looks already seen.
 	CatchUpFloorID string `json:"catchup_floor_id,omitempty"`
 	CatchUpFloorMS int64  `json:"catchup_floor_ms,omitempty"`
+	// CatchUpRounds counts consecutive catch-up polls, so a first-ever
+	// scan cannot walk an entire wall while newer posts wait behind it.
+	CatchUpRounds int `json:"catchup_rounds,omitempty"`
 	// CatchUpFloorSet distinguishes a floor of "nothing bridged yet"
 	// (empty id, zero time) from "no floor recorded".
 	CatchUpFloorSet bool `json:"catchup_floor_set,omitempty"`
@@ -98,6 +101,12 @@ func ParseFeedPortal(id networkid.PortalID) (kind, sub string, ok bool) {
 	}
 	return "", "", false
 }
+
+// MaxCatchUpRounds bounds how many poll cycles a catch-up may take.
+// Each cycle delivers up to three pages, so this still reaches back a
+// long way, but a mirror is a mirror of now: after the cap the scan
+// restarts at the newest page instead of crawling the whole wall first.
+const MaxCatchUpRounds = 5
 
 // ScanStart picks the cursor to resume from and the watermark to filter
 // against for one feed scan. While catching up, both come from the state

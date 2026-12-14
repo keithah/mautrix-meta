@@ -488,10 +488,24 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 	}
 	// Record catch-up state only after delivery, so a failed batch is
 	// retried instead of being marked complete and skipped.
+	catchUpRounds := meta.CatchUpRounds
+	if derr == nil && !res.Reason.Completed() && res.Reason != feedcore.StopRepeatedCursor {
+		catchUpRounds++
+	}
 	switch {
+	case derr == nil && catchUpRounds > metaid.MaxCatchUpRounds:
+		// Give up on the backlog: newer posts must not wait behind a
+		// crawl of the whole wall.
+		meta.CatchingUp = false
+		meta.NextCursor = ""
+		meta.CatchUpRounds = 0
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
+		meta.LastError = "older posts were not mirrored (catch-up limit reached)"
+		ic.UserLogin.Log.Info().Str("portal", string(portal.ID)).Msg("Feed catch-up stopped at the round limit")
 	case derr != nil:
 		meta.CatchingUp = true
 		meta.NextCursor = ""
+		meta.CatchUpRounds = catchUpRounds
 		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
 	case res.Reason.Completed() || res.Reason == feedcore.StopRepeatedCursor:
 		// A cursor the server keeps returning cannot make progress;
@@ -502,10 +516,12 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 		}
 		meta.CatchingUp = false
 		meta.NextCursor = ""
+		meta.CatchUpRounds = 0
 		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = "", 0, false
 	default:
 		meta.CatchingUp = true
 		meta.NextCursor = res.ResumeCursor
+		meta.CatchUpRounds = catchUpRounds
 		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
 	}
 	if err := portal.Save(ctx); err != nil {
