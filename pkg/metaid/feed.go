@@ -40,6 +40,15 @@ type FeedPortalMetadata struct {
 	LastError string `json:"last_error,omitempty"`
 	// Disabled stops polling this portal (management command).
 	Disabled bool `json:"disabled,omitempty"`
+	// CatchUpFloorID/MS hold the watermark as it was when catch-up
+	// began. The pages still to walk are older than the watermark that
+	// delivery advances, so filtering has to use the floor: against the
+	// live watermark every one of them looks already seen.
+	CatchUpFloorID string `json:"catchup_floor_id,omitempty"`
+	CatchUpFloorMS int64  `json:"catchup_floor_ms,omitempty"`
+	// Archived records that this room has been moved out of the Beeper
+	// inbox, so placement only un-archives on a real transition.
+	Archived bool `json:"archived,omitempty"`
 
 	// LastPolledMS is the last successful poll time (ms), used to
 	// stagger portals across the poll cycle instead of bursting all

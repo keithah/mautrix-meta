@@ -25,3 +25,7 @@
 /probe-out
 /fbfeed-probe-out
 /ig-probe-out
+
+# test fixtures are checked in even though *.json is ignored above
+!**/testdata/*.json
+!**/testdata/*.jsonl

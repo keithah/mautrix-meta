@@ -72,6 +72,7 @@ type IGClient struct {
 	webPushCandidates     *exsync.Set[networkid.PortalID]
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
 	feedPollerStarted     atomic.Bool
+	feedPollLocks         sync.Map // portal id -> *sync.Mutex
 	accountStateRechecks  atomic.Int32
 	lastFullReconnect     time.Time
 

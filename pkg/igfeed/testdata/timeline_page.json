@@ -1,0 +1,69 @@
+{
+  "feed_items": [
+    {
+      "media_or_ad": {
+        "pk": 111,
+        "id": "111_222",
+        "code": "ABC123",
+        "media_type": 1,
+        "product_type": "feed",
+        "taken_at": 1700000300,
+        "like_count": 12,
+        "comment_count": 3,
+        "caption": {"text": "hello world", "created_at": 1700000300},
+        "user": {"pk": 222, "username": "alice", "full_name": "Alice A"},
+        "image_versions2": {"candidates": [
+          {"url": "https://cdn.example/small.jpg", "width": 320, "height": 320},
+          {"url": "https://cdn.example/large.jpg", "width": 1080, "height": 1080}
+        ]}
+      }
+    },
+    {"ad": {"pk": 999}},
+    {"suggested_users": []},
+    {
+      "media_or_ad": {
+        "pk": 112,
+        "id": "112_333",
+        "code": "DEF456",
+        "media_type": 2,
+        "product_type": "clips",
+        "taken_at": 1700000200,
+        "like_count": 5,
+        "comment_count": 0,
+        "caption": {"text": "a reel"},
+        "user": {"pk": 333, "username": "bob", "full_name": "Bob B"},
+        "image_versions2": {"candidates": [
+          {"url": "https://cdn.example/reel-cover.jpg", "width": 640, "height": 1136}
+        ]},
+        "video_versions": [
+          {"url": "https://cdn.example/reel.mp4", "width": 720, "height": 1280, "type": 101}
+        ]
+      }
+    },
+    {
+      "media_or_ad": {
+        "pk": 113,
+        "id": "113_444",
+        "code": "GHI789",
+        "media_type": 8,
+        "product_type": "feed",
+        "taken_at": 1700000100,
+        "like_count": 7,
+        "comment_count": 1,
+        "caption": {"text": "two shots"},
+        "user": {"pk": 444, "username": "carol", "full_name": "Carol C"},
+        "carousel_media": [
+          {"pk": 114, "media_type": 1, "image_versions2": {"candidates": [
+            {"url": "https://cdn.example/car1.jpg", "width": 1080, "height": 1080}
+          ]}},
+          {"pk": 115, "media_type": 1, "image_versions2": {"candidates": [
+            {"url": "https://cdn.example/car2.jpg", "width": 1080, "height": 1080}
+          ]}}
+        ]
+      }
+    }
+  ],
+  "next_max_id": "CURSOR_NEXT",
+  "more_available": true,
+  "status": "ok"
+}

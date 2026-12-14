@@ -441,26 +441,26 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 		}
 		return feedcore.Page{Items: items, EndCursor: next, HasNext: more}, nil
 	}
+	catchingUp := meta.CatchingUp
 	startCursor := ""
-	if meta.CatchingUp {
+	if catchingUp {
 		startCursor = meta.NextCursor
 	}
+	// While catching up, filter against the watermark as it was when
+	// catch-up began: the pages still to walk are older than the
+	// watermark delivery advances, so the live value would mark every
+	// one of them as already delivered.
+	filterKey, filterMS := meta.LastPostID, meta.LastPostTimeMS
+	if catchingUp && meta.CatchUpFloorID != "" {
+		filterKey, filterMS = meta.CatchUpFloorID, meta.CatchUpFloorMS
+	}
+	floorKey, floorMS := filterKey, filterMS
 	var wmTime time.Time
-	if meta.LastPostTimeMS > 0 {
-		wmTime = time.UnixMilli(meta.LastPostTimeMS)
+	if filterMS > 0 {
+		wmTime = time.UnixMilli(filterMS)
 	}
-	res := feedcore.Collect(fetch, startCursor, meta.LastPostID, wmTime, 3)
+	res := feedcore.Collect(fetch, startCursor, filterKey, wmTime, 3)
 	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", ic.Client.HasNativeSession()).Msg("IG feed poll collected")
-	// Persist catch-up state now; the watermark advances per delivered
-	// item below, so a blocked/crashed delivery resumes mid-batch instead
-	// of skipping the window (bridgev2 message-id dedupe covers overlap).
-	if res.Reason.Completed() {
-		meta.CatchingUp = false
-		meta.NextCursor = ""
-	} else {
-		meta.CatchingUp = true
-		meta.NextCursor = res.ResumeCursor
-	}
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
 		_ = portal.Save(ctx)
@@ -480,8 +480,12 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 			return err
 		}
 		delivered++
-		meta.LastPostID = it.Key
-		meta.LastPostTimeMS = it.CreatedAt.UnixMilli()
+		// The watermark only ever moves forward: during catch-up the
+		// delivered items are older than posts already bridged.
+		if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
+			meta.LastPostID = it.Key
+			meta.LastPostTimeMS = ms
+		}
 		if err := portal.Save(ctx); err != nil {
 			return fmt.Errorf("save watermark after %s: %w", it.Key, err)
 		}
@@ -490,8 +494,25 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 	if derr != nil {
 		ic.UserLogin.Log.Warn().Err(derr).Msg("IG feed delivery partially failed (watermark at last delivered item; next poll resumes)")
 	}
-	// Re-save in case delivery observers touched metadata; harmless if not.
-	_ = portal.Save(ctx)
+	// Record catch-up state only after delivery, so a failed batch is
+	// retried instead of being marked complete and skipped.
+	switch {
+	case derr != nil:
+		meta.CatchingUp = true
+		meta.NextCursor = ""
+		meta.CatchUpFloorID, meta.CatchUpFloorMS = floorKey, floorMS
+	case res.Reason.Completed():
+		meta.CatchingUp = false
+		meta.NextCursor = ""
+		meta.CatchUpFloorID, meta.CatchUpFloorMS = "", 0
+	default:
+		meta.CatchingUp = true
+		meta.NextCursor = res.ResumeCursor
+		meta.CatchUpFloorID, meta.CatchUpFloorMS = floorKey, floorMS
+	}
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save catch-up state: %w", err)
+	}
 	return nil
 }
 
@@ -505,6 +526,13 @@ func igfeedFollowingOptions(cursor string) instameow.TimelineOptions {
 }
 
 func (ic *IGClient) pollIGFeedPortalLogged(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) {
+	// A command-triggered poll can overlap the ticker; feed metadata is
+	// not concurrency-safe, so only one poll per room may run.
+	unlock := ic.lockIGFeedPortalPoll(portal.ID)
+	if unlock == nil {
+		return
+	}
+	defer unlock()
 	if err := ic.pollIGFeedPortal(ctx, portal, meta); err != nil {
 		ic.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("IG feed poll failed")
 	}
@@ -548,6 +576,12 @@ func (ic *IGClient) pollAllIGFeedPortals(ctx context.Context) {
 		if !metaid.IsFeedPortalID(p.PortalKey.ID) {
 			continue
 		}
+		// A feed room belongs to the login that created it: polling
+		// another login's room would deliver this account's Following
+		// timeline (private follows included) into their room.
+		if p.PortalKey.Receiver != ic.UserLogin.ID {
+			continue
+		}
 		portal, err := ic.Main.Bridge.GetPortalByKey(ctx, p.PortalKey)
 		if err != nil {
 			continue
@@ -558,6 +592,17 @@ func (ic *IGClient) pollAllIGFeedPortals(ctx context.Context) {
 		}
 		ic.pollIGFeedPortalLogged(ctx, portal, pmeta.Feed)
 	}
+}
+
+// lockIGFeedPortalPoll returns an unlock func, or nil when another poll
+// for this portal is already running.
+func (ic *IGClient) lockIGFeedPortalPoll(id networkid.PortalID) func() {
+	v, _ := ic.feedPollLocks.LoadOrStore(id, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	if !mu.TryLock() {
+		return nil
+	}
+	return mu.Unlock
 }
 
 // --- commands ---
@@ -658,6 +703,10 @@ func fnIGFeedReset(ce *commands.Event) {
 }
 
 func fnIGFeedStatus(ce *commands.Event) {
+	if ce.Portal == nil {
+		ce.Reply("Run this command inside a feed room")
+		return
+	}
 	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)
 	if meta == nil || meta.Feed == nil {
 		ce.Reply("This is not a feed room — run this inside a feed room")
@@ -669,6 +718,10 @@ func fnIGFeedStatus(ce *commands.Event) {
 }
 
 func fnIGFeedToggle(ce *commands.Event) {
+	if ce.Portal == nil {
+		ce.Reply("Run this command inside a feed room")
+		return
+	}
 	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)
 	if meta == nil || meta.Feed == nil {
 		ce.Reply("This is not a feed room — run this inside a feed room")

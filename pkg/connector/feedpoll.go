@@ -334,6 +334,26 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 			byParent[c.ParentID] = append(byParent[c.ParentID], c)
 		}
 	}
+	// Inline replies arrive in the same page as their parent; they are
+	// flattened under the post root like the fetched depth-1 ones so a
+	// reply preview is never silently dropped.
+	deliverReply := func(r fbfeed.Comment) {
+		rid := fbCommentMessageID(portal.ID, msgID, r.ID)
+		replyConverted := m.convertFBFeedComment(r)
+		root := msgID
+		replyConverted.ThreadRoot = &root
+		m.UserLogin.QueueRemoteEvent(&simplevent.PreConvertedMessage{
+			EventMeta: simplevent.EventMeta{
+				Type:        bridgev2.RemoteEventMessage,
+				PortalKey:   portalKey,
+				Sender:      m.makeEventSender(parseFBID(r.AuthorID)),
+				Timestamp:   r.CreatedAt,
+				StreamOrder: r.CreatedAt.UnixMilli(),
+			},
+			ID:   rid,
+			Data: replyConverted,
+		})
+	}
 	for _, c := range tops {
 		cid := fbCommentMessageID(portal.ID, msgID, c.ID)
 		converted := m.convertFBFeedComment(c)
@@ -354,33 +374,20 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 		if !res.Success {
 			continue
 		}
+		for _, inline := range byParent[c.ID] {
+			deliverReply(inline)
+		}
 		// Depth-1 replies when the inline preview is incomplete.
 		if c.HasUnreadReplies(countReplies(comments, c.ID)) {
-			replies, _, rErr := fetcher.FetchReplies(ctx, c.FeedbackID, c.ExpansionToken, loc, "")
+			repliesCtx, repliesCancel := context.WithTimeout(ctx, 30*time.Second)
+			replies, _, rErr := fetcher.FetchReplies(repliesCtx, c.FeedbackID, c.ExpansionToken, loc, "")
+			repliesCancel()
 			if rErr != nil {
 				continue
 			}
+			// Flatten: depth-1 replies thread under the post in this room.
 			for _, r := range replies {
-				if r.ParentID != "" && r.ParentID != c.ID {
-					// Flatten: all depth-1 replies thread under the
-					// top-level comment in this room.
-				}
-				rid := fbCommentMessageID(portal.ID, msgID, r.ID)
-				replyConverted := m.convertFBFeedComment(r)
-				parent := msgID
-				replyConverted.ThreadRoot = &parent
-				reply := &simplevent.PreConvertedMessage{
-					EventMeta: simplevent.EventMeta{
-						Type:        bridgev2.RemoteEventMessage,
-						PortalKey:   portalKey,
-						Sender:      m.makeEventSender(parseFBID(r.AuthorID)),
-						Timestamp:   r.CreatedAt,
-						StreamOrder: r.CreatedAt.UnixMilli(),
-					},
-					ID:   rid,
-					Data: replyConverted,
-				}
-				m.UserLogin.QueueRemoteEvent(reply)
+				deliverReply(r)
 			}
 		}
 	}
@@ -436,26 +443,26 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		}
 		return feedcore.Page{Items: items, EndCursor: pi.EndCursor, HasNext: pi.HasNextPage}, nil
 	}
+	catchingUp := meta.CatchingUp
 	startCursor := ""
-	if meta.CatchingUp {
+	if catchingUp {
 		startCursor = meta.NextCursor
 	}
+	// While catching up, filter against the watermark as it was when
+	// catch-up began. The pages still to walk are older than the
+	// watermark delivery advances, so filtering against the live value
+	// would treat every one of them as already delivered.
+	filterKey, filterMS := meta.LastPostID, meta.LastPostTimeMS
+	if catchingUp && meta.CatchUpFloorID != "" {
+		filterKey, filterMS = meta.CatchUpFloorID, meta.CatchUpFloorMS
+	}
+	floorKey, floorMS := filterKey, filterMS
 	var wmTime time.Time
-	if meta.LastPostTimeMS > 0 {
-		wmTime = time.UnixMilli(meta.LastPostTimeMS)
+	if filterMS > 0 {
+		wmTime = time.UnixMilli(filterMS)
 	}
-	res := feedcore.Collect(fetch, startCursor, meta.LastPostID, wmTime, 3)
+	res := feedcore.Collect(fetch, startCursor, filterKey, wmTime, 3)
 	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Msg("FB feed poll collected")
-	// Persist catch-up state now; the watermark advances per delivered
-	// item below, so a blocked/crashed delivery resumes mid-batch instead
-	// of skipping the window (bridgev2 message-id dedupe covers overlap).
-	if res.Reason.Completed() {
-		meta.CatchingUp = false
-		meta.NextCursor = ""
-	} else {
-		meta.CatchingUp = true
-		meta.NextCursor = res.ResumeCursor
-	}
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
 		_ = portal.Save(ctx)
@@ -476,8 +483,13 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 			return err
 		}
 		delivered++
-		meta.LastPostID = it.Key
-		meta.LastPostTimeMS = it.CreatedAt.UnixMilli()
+		// The watermark only ever moves forward: during catch-up the
+		// delivered items are older than posts already bridged, so a
+		// blind assignment would walk it backwards.
+		if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
+			meta.LastPostID = it.Key
+			meta.LastPostTimeMS = ms
+		}
 		if err := portal.Save(ctx); err != nil {
 			return fmt.Errorf("save watermark after %s: %w", it.Key, err)
 		}
@@ -486,6 +498,27 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	if derr != nil {
 		m.UserLogin.Log.Warn().Err(derr).Msg("FB feed delivery partially failed (watermark at last delivered item; next poll resumes)")
 	}
-	_ = portal.Save(ctx)
+	// Catch-up state is recorded only after delivery: a failed batch
+	// must not be marked complete, or the posts it never reached are
+	// skipped for good.
+	switch {
+	case derr != nil:
+		meta.CatchingUp = true
+		// Re-walk from the top; the floor keeps older pages in scope
+		// and bridgev2 dedupes anything already delivered.
+		meta.NextCursor = ""
+		meta.CatchUpFloorID, meta.CatchUpFloorMS = floorKey, floorMS
+	case res.Reason.Completed():
+		meta.CatchingUp = false
+		meta.NextCursor = ""
+		meta.CatchUpFloorID, meta.CatchUpFloorMS = "", 0
+	default:
+		meta.CatchingUp = true
+		meta.NextCursor = res.ResumeCursor
+		meta.CatchUpFloorID, meta.CatchUpFloorMS = floorKey, floorMS
+	}
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save catch-up state: %w", err)
+	}
 	return nil
 }

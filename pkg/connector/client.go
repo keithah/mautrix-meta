@@ -78,6 +78,8 @@ type MetaClient struct {
 
 	stopPeriodicReconnect atomic.Pointer[context.CancelFunc]
 	feedPollerStarted     atomic.Bool
+	feedPollerCancel      atomic.Pointer[context.CancelFunc]
+	feedPollLocks         sync.Map // portal id -> *sync.Mutex
 	feedWarmed            atomic.Bool
 	lastFullReconnect     time.Time
 	lastError24Reconnect  time.Time
@@ -198,16 +200,22 @@ func (m *MetaClient) persistCookiesThrottled() {
 	if !m.lastCookieSave.IsZero() && now.Sub(m.lastCookieSave) < time.Minute {
 		return
 	}
-	m.lastCookieSnapshot = joined
 	m.lastCookieSave = now
 	m.UserLogin.Log.Debug().Msg("Persisting rotated FB session cookies")
 	if err := m.UserLogin.Save(context.WithoutCancel(context.Background())); err != nil {
+		// Leave the snapshot unrecorded so the next rotation (or the
+		// next call after the throttle window) retries the save.
 		m.UserLogin.Log.Warn().Err(err).Msg("Failed to save rotated cookies")
+		return
 	}
+	m.lastCookieSnapshot = joined
 }
 
 func (m *MetaClient) Connect(ctx context.Context) {
 	if m.Main.Config.Feed.Enabled && m.feedPollerStarted.CompareAndSwap(false, true) {
+		// Build the HTTP client first: the poller's first cycle runs
+		// immediately and must not race client initialization.
+		m.ensureMessagixClient()
 		m.startFeedPoller(ctx)
 	}
 	if !m.connectLock.TryLock() {
@@ -684,6 +692,9 @@ func (m *MetaClient) saveConnectionState(ctx context.Context, state json.RawMess
 }
 
 func (m *MetaClient) Disconnect() {
+	if cancel := m.feedPollerCancel.Swap(nil); cancel != nil && *cancel != nil {
+		(*cancel)()
+	}
 	state := m.disconnect(true)
 	if !m.initialTableHandled.Load() {
 		if state != nil {

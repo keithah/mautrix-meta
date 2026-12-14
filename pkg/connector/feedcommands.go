@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
@@ -212,6 +213,10 @@ func fnFeedGroups(ce *commands.Event) {
 }
 
 func fnFeedStatus(ce *commands.Event) {
+	if ce.Portal == nil {
+		ce.Reply("Run this command inside a feed room")
+		return
+	}
 	cli := feedClient(ce)
 	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)
 	if meta == nil || meta.Feed == nil {
@@ -234,6 +239,10 @@ func fnFeedStatus(ce *commands.Event) {
 }
 
 func fnFeedToggle(ce *commands.Event) {
+	if ce.Portal == nil {
+		ce.Reply("Run this command inside a feed room")
+		return
+	}
 	meta, _ := ce.Portal.Metadata.(*metaid.PortalMetadata)
 	if meta == nil || meta.Feed == nil {
 		ce.Reply("This is not a feed room")
@@ -329,6 +338,10 @@ func fnFeedPlacement(ce *commands.Event, args []string, inInbox bool) {
 	if len(args) == 0 {
 		// Inside a feed group room: move that room.
 		if ce.Portal != nil {
+			if ce.Portal.PortalKey.Receiver != cli.UserLogin.ID {
+				ce.Reply("This room belongs to a different login — use the group id from the management room instead")
+				return
+			}
 			if pm, _ := ce.Portal.Metadata.(*metaid.PortalMetadata); pm != nil && pm.Feed != nil && pm.Feed.Kind == metaid.FeedKindGroup {
 				if err := cli.setFeedGroupPlacement(ce.Ctx, ce.Portal, pm.Feed, inInbox); err != nil {
 					ce.Reply(fmt.Sprintf("Failed to move room to %s: %v", verb, err))
@@ -444,6 +457,13 @@ func fnFeedPlacementList(ce *commands.Event) {
 // pollFBFeedPortalLogged polls once, logging failures (poll failures must
 // never take down DM bridging).
 func (m *MetaClient) pollFBFeedPortalLogged(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) {
+	// A command-triggered poll and the ticker can target the same room;
+	// poll metadata is not concurrency-safe, so only one may run.
+	unlock := m.lockFeedPortalPoll(portal.ID)
+	if unlock == nil {
+		return
+	}
+	defer unlock()
 	if err := m.pollFBFeedPortal(ctx, portal, meta); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("Feed poll failed")
 	}
@@ -454,8 +474,16 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 	if !m.Main.Config.Feed.Enabled {
 		return
 	}
-	runCtx := context.WithoutCancel(ctx)
+	// A reconnect builds a new client; the previous poller keeps
+	// running against the old one and would double-poll every room.
+	// Cancel any predecessor before starting this login's poller.
+	if old := m.feedPollerCancel.Swap(nil); old != nil && *old != nil {
+		(*old)()
+	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	m.feedPollerCancel.Store(&cancel)
 	go func() {
+		defer cancel()
 		m.ensureConfiguredFeedGroups(runCtx)
 		m.pollAllFeedPortals(runCtx)
 		interval := m.Main.Config.Feed.Interval()
@@ -470,6 +498,17 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// lockFeedPortalPoll returns an unlock func, or nil when another poll
+// for this portal is already in flight.
+func (m *MetaClient) lockFeedPortalPoll(id networkid.PortalID) func() {
+	v, _ := m.feedPollLocks.LoadOrStore(id, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	if !mu.TryLock() {
+		return nil
+	}
+	return mu.Unlock
 }
 
 // ensureConfiguredFeedGroups creates/ensures rooms for feed.group_ids
@@ -518,6 +557,13 @@ func (m *MetaClient) pollAllFeedPortals(ctx context.Context) {
 		if !metaid.IsFeedPortalID(p.PortalKey.ID) {
 			continue
 		}
+		// Feed rooms belong to the login that created them: polling
+		// another login's rooms with this session would copy one
+		// account's feed (private groups included) into another's
+		// rooms, and poll every room once per login.
+		if p.PortalKey.Receiver != m.UserLogin.ID {
+			continue
+		}
 		portal, err := m.Main.Bridge.GetPortalByKey(ctx, p.PortalKey)
 		if err != nil {
 			continue
@@ -543,26 +589,5 @@ func (m *MetaClient) pollAllFeedPortals(ctx context.Context) {
 			case <-time.After(20 * time.Second):
 			}
 		}
-		continue
-	}
-	for _, p := range portals {
-		if !metaid.IsFeedPortalID(p.PortalKey.ID) {
-			continue
-		}
-		portal, err := m.Main.Bridge.GetPortalByKey(ctx, p.PortalKey)
-		if err != nil {
-			continue
-		}
-		pmeta, _ := portal.Metadata.(*metaid.PortalMetadata)
-		if pmeta == nil || pmeta.Feed == nil || pmeta.Feed.Disabled {
-			continue
-		}
-		// Re-assert placement every cycle, not only when posts land:
-		// mute state and the inbox archive must hold even for rooms
-		// that are caught up.
-		if pmeta.Feed.Kind == metaid.FeedKindGroup {
-			m.assertFeedGroupPlacementNow(ctx, portal, pmeta.Feed)
-		}
-		m.pollFBFeedPortalLogged(ctx, portal, pmeta.Feed)
 	}
 }
