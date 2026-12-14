@@ -1,8 +1,10 @@
 # Meta feeds (Instagram home, Facebook home, Facebook groups) — design
 
 Date: 2026-12-12
-Status: approved direction, Phase 0 probes pending — FB Home + FB Groups primary, IG secondary
-Fork: `keithah/meta` (public) of `mautrix/meta`, branch `feat/meta-feeds`
+Status: implemented and deployed (2026-12-14) — FB/IG followers-recent, For You,
+stories, and FB group walls. Branch `feat/meta-feeds-clean` (13 layered commits
+over upstream `main`; see `scripts/rebase-onto-upstream.sh`).
+Fork: `keithah/mautrix-meta` (public) of `mautrix/meta`
 Reference implementation: X home feed in `keithah/mautrix-twitter` (`feat/x-home-feed`, `pkg/feed/`)
 
 ## Goal
@@ -30,9 +32,13 @@ shows post → comments. This applies to home feeds and to Facebook group walls.
 
 | Room | Portal key | Source | Status |
 | --- | --- | --- | --- |
-| FB Home | `feed/home` | FB News Feed, `orderby: MOST_RECENT` on `CometNewsFeedPaginationQuery` | **Verified chronological** (P5, 2026-12-13) |
+| fb - followers recent | `feed/home` | FB News Feed, `orderby: MOST_RECENT` on `CometNewsFeedPaginationQuery` | **Verified chronological** (P5, 2026-12-13) |
+| fb - for you | `feed/foryou` | Same query, `orderby: TOP_STORIES` (ranked, never labelled chronological) | Implemented 2026-12-14 |
+| fb - stories | `feed/stories` | `StoriesTrayRectangularRootQuery` (tray) → `StoriesViewerBucketPrefetcherMultiBucketsQuery` per bucket | **Verified live** 2026-12-14 (media + permalinks) |
 | FB Group `<name>` | `feed/group/<id>` | `GroupsCometFeedRegularStoriesPaginationQuery` | **Verified** (P1, 2026-12-13) |
-| IG Home | `feed/home` | IG `feed/timeline/` with `pagination_source: following` + `variant=following` | **Verified chronological** (Following tab, 2026-12-13) |
+| ig - followers recent | `feed/home` | IG `feed/timeline/` with `pagination_source: following` + `variant=following` | **Verified chronological** (Following tab, 2026-12-13) |
+| ig - for you | `feed/foryou` | Default ranked `feed/timeline/`; recommended `explore_story` units kept as organic media | Implemented 2026-12-14 |
+| ig - stories | `feed/stories` | `feed/reels_tray/` → `feed/reels_media/` (signed native) | Implemented 2026-12-14; needs Native Android login session |
 
 ### Probe findings (2026-12-13, live)
 
@@ -127,8 +133,29 @@ A stale `doc_id`, checkpointed session, or rate limit at runtime degrades to
   (planned, not implemented in this change).
 - **Media re-hosted** to `mxc://` at conversion time (CDN URLs expire); upload
   failure falls back to thumbnail + permalink, never drops the post.
-- **Last line:** `(profile) (link)` linked anchors in `FormattedBody`; plain
-  `Body` keeps full URLs. Reposts/shares point at the effective original author.
+- **Post format:** first line `(profile) (link)` linked anchors in
+  `FormattedBody`; plain `Body` keeps full URLs. Caption follows on the first
+  media part (merged via `MergeCaption` — a hand-set `Body` is wiped by
+  bridgev2's `EnsureHasHTML`). Reposts/shares point at the effective original
+  author.
+- **For You / Stories (ranked, expiring):** no timestamp watermark. Each cycle
+  fetches the head page(s) once and delivers only ids not in the bounded
+  `SeenIDs` window (newest 2000) on the portal metadata, in ranked/tray order.
+  Ads are still hard-filtered everywhere, including recommended units.
+- **Group placement:** every group room stays a child of the FB space; inbox
+  visibility is Beeper's archive (`BeeperBatchArchive`), not the DB `InSpace`
+  flag or the low-priority tag. Space-only groups get a bridge-owned mute
+  (`BridgeMuted`; user-set mutes are never cleared) and are re-archived
+  **after** each delivery lands, because a new message un-archives a chat —
+  archiving before the send loses the race and leaves the room in the inbox
+  until the next poll. Inbox groups: `feed.group_inbox_ids` or per-room
+  `!fb feed inbox|space` overrides (`PlacementOverride`).
+- **Session stability:** rotated cookies are persisted as they arrive (the
+  session cookie immediately); every request sends the login browser's UA +
+  client hints (stored with the cookies), not a hardcoded identity; a
+  token-invalidated login redirect is rechecked up to 3x with backoff before
+  cookies are cleared, and `cache_connection_state` defaults true so restarts
+  resume the same session instead of cold re-registering.
 - **Filters (not implemented yet).** Blocked authors, keywords and
   `only_followed` are planned as room variables in portal metadata; this change
   ships none of them. Already-delivered posts would not be retroactively
@@ -152,16 +179,19 @@ A stale `doc_id`, checkpointed session, or rate limit at runtime degrades to
 
 ## Management commands
 
-```text
-feed group enable <facebook.com/groups URL or numeric id>
-feed group disable <id>
-feed group list
-feed status / feed vars / feed set <key> <value>
-```
+FB (`@sh-metabot` DM): `!fb feed home` (followers recent), `!fb feed foryou`,
+`!fb feed stories`, `!fb feed group <id|url>`, `!fb feed groups` (discover),
+`!fb feed inbox|space <id|all>`, `!fb feed placement`, `!fb feed status`,
+`!fb feed toggle`.
 
-`feed group enable` resolves the URL to the numeric group id, creates the room,
-seeds recent posts (with comment threads), and starts polling that group.
-Polling is serialized per group with a minimum gap to avoid FB throttling.
+IG (`@sh-instagrambot` DM): `!ig feed home` (followers recent),
+`!ig feed foryou`, `!ig feed stories`, `!ig feed status`, `!ig feed toggle`,
+`!ig feed reset` (delete + rebuild this feed room; recreates the same kind).
+
+`!fb feed group` resolves the URL to the numeric group id and creates the
+room; configured `feed.group_ids` (`id=name` pairs) are bootstrapped at poller
+start. Polling is serialized per portal with a minimum gap to avoid FB
+throttling (default 900s).
 
 ## Code layout (isolation, per the X pattern)
 
@@ -188,11 +218,15 @@ Polling is serialized per group with a minimum gap to avoid FB throttling.
    (hungryserv, websocket, double-puppeting, `feed.enabled`).
 3. Log in via management DMs; disable hosted bridges for those networks.
 4. Enable feeds/groups; verify rooms, threads, and scroll-back in Beeper.
+5. Rebase onto new upstream with `scripts/rebase-onto-upstream.sh` (each layer
+   builds standalone; the script verifies every layer in a scratch worktree
+   and stops at the first conflict).
 
 ## Non-goals (v1)
 
 - Posting, liking, or commenting back to FB/IG from Beeper.
 - Comment bodies beyond the first fetch at delivery (no refresh loop; revisit
   if the thread view proves too stale).
-- Algorithmic feeds presented as chronological.
+- Algorithmic feeds presented as chronological (For You/Stories rooms are
+  named and documented as ranked; only followers-recent rooms claim order).
 - Replies-to-comments threading (comments flatten under the root post).

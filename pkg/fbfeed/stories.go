@@ -97,68 +97,6 @@ func ParseStoriesTrayBuckets(body []byte) ([]StoryBucket, error) {
 	return buckets, nil
 }
 
-// ParseStoriesTray flattens a StoriesTrayRectangularRootQuery response
-// (data.me.unified_stories_buckets.edges[].node.unified_stories.nodes[])
-// into Posts, one per fully-materialised story node, in tray order.
-// The rectangular tray normally carries only story ids here, so this
-// usually returns nothing; production fetching uses
-// ParseStoriesTrayBuckets + ParseStoryViewerBucket. Retained for
-// probes/fixtures whose payloads embed full nodes.
-func ParseStoriesTray(body []byte) ([]Post, error) {
-	merged, err := MergeStreamLines(body)
-	if err != nil {
-		return nil, fmt.Errorf("merge stories tray stream: %w", err)
-	}
-	var root struct {
-		Data struct {
-			Me struct {
-				ID                    string `json:"id"`
-				UnifiedStoriesBuckets *struct {
-					Edges []struct {
-						Node json.RawMessage `json:"node"`
-					} `json:"edges"`
-				} `json:"unified_stories_buckets"`
-			} `json:"me"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(merged, &root); err != nil {
-		return nil, fmt.Errorf("fbfeed: unmarshal stories tray: %w", err)
-	}
-	if root.Data.Me.UnifiedStoriesBuckets == nil {
-		return nil, fmt.Errorf("fbfeed: no unified_stories_buckets in tray payload")
-	}
-	posts := make([]Post, 0)
-	for _, edge := range root.Data.Me.UnifiedStoriesBuckets.Edges {
-		posts = append(posts, parseStoryBucket(edge.Node, root.Data.Me.ID)...)
-	}
-	return posts, nil
-}
-
-func parseStoryBucket(raw json.RawMessage, viewerID string) []Post {
-	var bucket trayBucket
-	if json.Unmarshal(raw, &bucket) != nil || bucket.Stories == nil || bucket.Owner == nil {
-		return nil
-	}
-	// Only real user story buckets, and never the viewer's own ring.
-	if bucket.Typename != "" && bucket.Typename != "StoryBucket" && bucket.Typename != "DirectMessageThreadBucket" {
-		return nil
-	}
-	if bucket.Owner.ID == "" || (viewerID != "" && bucket.Owner.ID == viewerID) {
-		return nil
-	}
-	posts := make([]Post, 0, len(bucket.Stories.Nodes))
-	for _, node := range bucket.Stories.Nodes {
-		post, ok := parseTrayStory(node, bucket.Owner.ID, bucket.Owner.Name, bucket.avatar())
-		if ok {
-			posts = append(posts, post)
-		}
-	}
-	sort.SliceStable(posts, func(i, j int) bool {
-		return posts[i].CreationTime.Before(posts[j].CreationTime)
-	})
-	return posts
-}
-
 // ParseStoryViewerBucket parses one StoriesViewerBucketPrefetcher
 // response (data.nodes[].unified_stories.edges[].node) into Posts for
 // the bucket owner, oldest first.

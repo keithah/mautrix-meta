@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # Rebase the feed-mirror fork onto the latest upstream mautrix/meta.
 #
-# Layers (each independently revertible, in order):
-#   01 identity   messagix only — no feed dependency
-#   02 graphql    doc-id override + media ad id — no feed dependency
+# Layers (each independently revertible, in order; every layer builds
+# standalone — verified 2026-12-14, and the whole stack cherry-picks
+# cleanly onto upstream/main):
+#   01 identity   messagix login-UA/session identity — no feed dependency
+#   02 graphql    doc-id overrides + media ad id — no feed dependency
 #   03 plumbing   feedcore/feedconfig/feedmedia/metaid — pure, no wiring
-#   04 fbfeed     FB parse/fetch/comments — depends on 02, 03
-#   05 igfeed     IG parse + instameow timeline client — depends on 02, 03
-#   06 wiring     connector wiring for both — depends on 01-05
+#   04 fbfeed     FB parse/fetch/comments/stories tray+viewer — on 02, 03
+#   05 igfeed     IG parse + instameow timeline/stories client — on 02, 03
+#   06 wiring     connector wiring for both bridges — on 01-05
 #   07 tools      probes, Dockerfile.fork, this script, spec — no dependency
+#   08 rebase     this script's verify-in-worktree step
+#   09-13 fixes   placement re-archive (x2), transient-session recheck,
+#                 For You rooms + followers-recent rename, stories rooms +
+#                 placement race fix
 #
 # Usage:
 #   scripts/rebase-onto-upstream.sh            # fetch origin/main, rebase, verify
