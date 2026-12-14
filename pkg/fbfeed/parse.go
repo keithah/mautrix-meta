@@ -257,6 +257,13 @@ func ParseGroupFeedIncludingAds(merged []byte) ([]Post, PageInfo, error) {
 		// returning an empty page would look like "caught up".
 		return nil, PageInfo{}, errGraphQLErrors(env.Errors)
 	}
+	if conn.PageInfo == nil && len(env.Errors) > 0 {
+		// Posts are usable, but pagination state is unknown: defaulting
+		// HasNextPage=false would read as "exhausted" and the caller
+		// would finalize the watermark past unseen pages. Surface the
+		// error; the caller keeps its cursor state and retries.
+		return posts, pi, errGraphQLErrors(env.Errors)
+	}
 	return posts, pi, nil
 }
 

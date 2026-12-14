@@ -339,7 +339,7 @@ func (ic *IGClient) convertIGFeedComment(c igfeed.Comment) *bridgev2.ConvertedMe
 
 // igFeedMessageID scopes media ids per portal (home keeps the bare pk).
 func igFeedMessageID(portalID networkid.PortalID, pk string) networkid.MessageID {
-	if portalID == "feed/home" || portalID == "feed/foryou" || portalID == "" {
+	if portalID == "feed/home" || portalID == "" {
 		return networkid.MessageID(pk)
 	}
 	return networkid.MessageID(string(portalID) + "/" + pk)
@@ -372,11 +372,12 @@ func (ic *IGClient) deliverIGPost(ctx context.Context, portal *bridgev2.Portal, 
 	if !res.Success {
 		return fmt.Errorf("queue post %s: %s", post.ID, res.Error)
 	}
-	if !ic.Client.HasNativeSession() {
+	cli := ic.Client
+	if cli == nil || !cli.HasNativeSession() {
 		return nil
 	}
 	commentsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	page, err := ic.Client.FetchMediaCommentsPage(commentsCtx, post.ID, "", "")
+	page, err := cli.FetchMediaCommentsPage(commentsCtx, post.ID, "", "")
 	cancel()
 	if err != nil {
 		ic.UserLogin.Log.Warn().Err(err).Str("media_id", post.ID).Msg("Failed to fetch IG comments for feed post")
@@ -410,7 +411,7 @@ func (ic *IGClient) deliverIGPost(ctx context.Context, portal *bridgev2.Portal, 
 		}
 		if c.ChildCommentCount > 0 {
 			rCtx, rCancel := context.WithTimeout(ctx, 30*time.Second)
-			replies, _, _, rErr := ic.Client.FetchChildCommentsPage(rCtx, post.ID, c.PK, "")
+			replies, _, _, rErr := cli.FetchChildCommentsPage(rCtx, post.ID, c.PK, "")
 			rCancel()
 			if rErr != nil {
 				continue
@@ -444,14 +445,18 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 		return nil
 	}
 	ic.ensureIGClient()
-	if ic.Client == nil || !ic.Client.HasNativeSession() {
+	// Capture once per cycle: Disconnect nils ic.Client under us, and
+	// in-flight fetches must keep using this cycle's client (the next
+	// cycle re-reads and stops cleanly on nil).
+	cli := ic.Client
+	if cli == nil || !cli.HasNativeSession() {
 		meta.LastError = "no native IG session (feed requires the native Android login)"
 		_ = portal.Save(ctx)
 		return fmt.Errorf("no native IG session (feed requires the native Android login)")
 	}
 	postsByKey := map[string]igfeed.Post{}
 	fetch := func(cursor string) (feedcore.Page, error) {
-		posts, next, more, err := ic.Client.FetchTimelinePage(ctx, ic.timelineOptionsFor(meta, cursor))
+		posts, next, more, err := cli.FetchTimelinePage(ctx, ic.timelineOptionsFor(meta, cursor))
 		if err != nil {
 			return feedcore.Page{}, err
 		}
@@ -474,7 +479,7 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 		wmTime = time.UnixMilli(floorMS)
 	}
 	res := feedcore.Collect(fetch, startCursor, floorKey, wmTime, 3)
-	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", ic.Client.HasNativeSession()).Msg("IG feed poll collected")
+	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", cli.HasNativeSession()).Msg("IG feed poll collected")
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
 		// Restart from the head rather than retrying a cursor the
@@ -594,8 +599,10 @@ func (ic *IGClient) timelineOptionsFor(meta *metaid.FeedPortalMetadata, cursor s
 // algorithmic, so delivery is deduped by the bounded SeenIDs window; each
 // cycle fetches the head page once and delivers unseen posts in order.
 func (ic *IGClient) pollIGForYouPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata, fetch func(string) (feedcore.Page, error), postsByKey map[string]igfeed.Post) error {
+	cli := ic.Client
+	hasNative := cli != nil && cli.HasNativeSession()
 	res := feedcore.CollectRanked(fetch, 1)
-	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", ic.Client.HasNativeSession()).Msg("IG For You feed poll collected")
+	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", hasNative).Msg("IG For You feed poll collected")
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
 		_ = portal.Save(ctx)
@@ -891,16 +898,17 @@ func fnIGFeedToggle(ce *commands.Event) {
 // SeenIDs window: each cycle reads the tray, fetches its reels, and
 // delivers only unseen story items in tray order.
 func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) error {
-	if ic.Client == nil || !ic.Client.HasNativeSession() {
+	cli := ic.Client
+	if cli == nil || !cli.HasNativeSession() {
 		return nil
 	}
-	reelIDs, err := ic.Client.FetchReelsTrayReelIDs(ctx)
+	reelIDs, err := cli.FetchReelsTrayReelIDs(ctx)
 	if err != nil {
 		meta.LastError = fmt.Sprintf("stories tray fetch failed: %v", err)
 		_ = portal.Save(ctx)
 		return nil
 	}
-	posts, err := ic.Client.FetchReelMedia(ctx, reelIDs)
+	posts, err := cli.FetchReelMedia(ctx, reelIDs)
 	if err != nil {
 		meta.LastError = fmt.Sprintf("stories media fetch failed: %v", err)
 		_ = portal.Save(ctx)

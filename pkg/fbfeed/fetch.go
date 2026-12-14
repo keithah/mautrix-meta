@@ -185,7 +185,7 @@ func parseFeedBody(body []byte) ([]Post, PageInfo, error) {
 		return nil, PageInfo{}, fmt.Errorf("merge feed stream: %w", err)
 	}
 	posts, pi, err := ParseGroupFeed(merged)
-	if err != nil {
+	if err != nil && len(posts) == 0 {
 		// Keep raw + merged heads for diagnosis: envelope shape differs
 		// between probe and production transports when this fires.
 		rhead := body
@@ -198,7 +198,7 @@ func parseFeedBody(body []byte) ([]Post, PageInfo, error) {
 		}
 		return nil, pi, fmt.Errorf("%w (raw: %s | merged: %s)", err, rhead, mhead)
 	}
-	return posts, pi, nil
+	return posts, pi, err
 }
 
 // FetchComments fetches one page of top-level comments for a post

@@ -231,10 +231,15 @@ func (m *MetaClient) persistCookiesThrottled() {
 
 func (m *MetaClient) Connect(ctx context.Context) {
 	if m.Main.Config.Feed.Enabled && m.feedPollerStarted.CompareAndSwap(false, true) {
+		// Register the poller cancel synchronously, before anything
+		// that can block: a Disconnect racing startup must always
+		// find it (otherwise the poller outlives the disconnect).
+		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		m.feedPollerCancel.Store(&cancel)
 		// Build the HTTP client first: the poller's first cycle runs
 		// immediately and must not race client initialization.
 		m.ensureMessagixClient()
-		m.startFeedPoller(ctx)
+		m.startFeedPoller(runCtx)
 	}
 	if !m.connectLock.TryLock() {
 		zerolog.Ctx(ctx).Error().Msg("Connect called multiple times in parallel")
@@ -347,7 +352,13 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				return
 			case <-time.After(time.Duration(i+1) * 10 * time.Second):
 			}
-			currentUser, initialTable, err = cli.LoadMessagesPage(ctx)
+			currentUser, initialTable, err = cli.LoadMessagesPage(retryCtx)
+		}
+		if retryCtx.Err() != nil {
+			// Disconnect canceled this attempt while a recheck was
+			// in flight: a late invalidation must not clear cookies
+			// for a login that is being torn down anyway.
+			return
 		}
 		if err == nil {
 			m.loadMessagesDone.Store(true)

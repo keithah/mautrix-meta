@@ -26,7 +26,7 @@ import (
 // feed/home keeps the bare post id; group portals are scoped so the same
 // post mirrored in two rooms does not collide ((portal, message) dedupe).
 func fbPostMessageID(portalID networkid.PortalID, postID string) networkid.MessageID {
-	if portalID == "feed/home" || portalID == "feed/foryou" || portalID == "" {
+	if portalID == "feed/home" || portalID == "" {
 		return networkid.MessageID(postID)
 	}
 	return networkid.MessageID(string(portalID) + "/" + postID)
@@ -332,7 +332,7 @@ func (m *MetaClient) waitForFBDelivery(ctx context.Context, portal *bridgev2.Por
 }
 
 // deliverFBPost queues one post (+ its comments thread) into the portal.
-func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal, fetcher *fbfeed.Fetcher, meta *metaid.FeedPortalMetadata, post fbfeed.Post) error {
+func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal, fetcher *fbfeed.Fetcher, meta *metaid.FeedPortalMetadata, post fbfeed.Post) (confirmed bool, err error) {
 	m.primeFBFeedGhost(ctx, post.AuthorID, post.AuthorName, post.AuthorAvatarURL)
 	portalKey := portal.PortalKey
 	msgID := fbPostMessageID(portal.ID, post.PostID)
@@ -351,19 +351,23 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 	}
 	res := m.UserLogin.QueueRemoteEvent(evt)
 	if !res.Success {
-		return fmt.Errorf("queue post %s: %s", post.PostID, res.Error)
+		return false, fmt.Errorf("queue post %s: %s", post.PostID, res.Error)
 	}
+	var commentMsgIDs []networkid.MessageID
 	// Placement re-assert is registered before the comments fetch: that
 	// fetch can fail and return early below, and an early return before
 	// this defer was registered skipped the re-archive entirely,
 	// leaving a space-only room in the inbox until the next poll.
 	defer func() {
+		// Confirm the post's own send landed before callers checkpoint
+		// (watermark / seen window). Archiving earlier races the send
+		// (which un-archives) and loses; comment parts queued below
+		// must also land before a space-only room is re-archived.
+		confirmed = m.waitForFBDelivery(context.WithoutCancel(ctx), portal, msgID, len(converted.Parts))
 		if meta.Kind == metaid.FeedKindGroup {
-			// Archive only once this post's own send has landed;
-			// archiving earlier races the send (which un-archives)
-			// and loses. Comment parts queued below may still land
-			// after this; the poll-loop end assert covers those.
-			m.waitForFBDelivery(context.WithoutCancel(ctx), portal, msgID, len(converted.Parts))
+			for _, cid := range commentMsgIDs {
+				m.waitForFBDelivery(context.WithoutCancel(ctx), portal, cid, 1)
+			}
 			m.assertFeedGroupPlacementNow(context.WithoutCancel(ctx), portal, meta)
 		}
 	}()
@@ -388,7 +392,7 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 	cancel()
 	if err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("post_id", post.PostID).Msg("Failed to fetch comments for feed post")
-		return nil
+		return confirmed, nil
 	}
 	if len(comments) > 30 {
 		comments = comments[:30]
@@ -410,6 +414,7 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 		replyConverted := m.convertFBFeedComment(r)
 		root := msgID
 		replyConverted.ThreadRoot = &root
+		commentMsgIDs = append(commentMsgIDs, rid)
 		m.UserLogin.QueueRemoteEvent(&simplevent.PreConvertedMessage{
 			EventMeta: simplevent.EventMeta{
 				Type:        bridgev2.RemoteEventMessage,
@@ -427,6 +432,7 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 		converted := m.convertFBFeedComment(c)
 		root := msgID
 		converted.ThreadRoot = &root
+		commentMsgIDs = append(commentMsgIDs, cid)
 		cevt := &simplevent.PreConvertedMessage{
 			EventMeta: simplevent.EventMeta{
 				Type:        bridgev2.RemoteEventMessage,
@@ -459,7 +465,7 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 			}
 		}
 	}
-	return nil
+	return confirmed, nil
 }
 
 func countReplies(comments []fbfeed.Comment, parentID string) int {
@@ -500,9 +506,6 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		} else {
 			posts, pi, err = fetcher.FetchHomePage(ctx, cursor, 5)
 		}
-		if err != nil {
-			return feedcore.Page{}, err
-		}
 		items := make([]feedcore.Item, 0, len(posts))
 		for _, post := range posts {
 			if meta.Kind == metaid.FeedKindHome && post.GroupID != "" {
@@ -514,7 +517,7 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 			items = append(items, feedcore.Item{Key: post.PostID, CreatedAt: post.CreationTime})
 			postsByKey[post.PostID] = post
 		}
-		return feedcore.Page{Items: items, EndCursor: pi.EndCursor, HasNext: pi.HasNextPage}, nil
+		return feedcore.Page{Items: items, EndCursor: pi.EndCursor, HasNext: pi.HasNextPage}, err
 	}
 	if meta.Kind == metaid.FeedKindStories {
 		return m.pollFBStoriesPortal(ctx, portal, meta, fetcher)
@@ -548,15 +551,7 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	}
 	meta.LastError = ""
 	meta.LastPolledMS = time.Now().UnixMilli()
-	if !res.Reason.Completed() {
-		// Record where this scan resumes from, together with the floor
-		// it filters against, *before* any per-post watermark write: a
-		// restart mid-delivery then resumes the same scan instead of
-		// jumping to the newest page and skipping the pages in between.
-		meta.CatchingUp = true
-		meta.NextCursor = res.ResumeCursor
-		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
-	}
+	advanceCursor := !res.Reason.Completed()
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save feed state: %w", err)
 	}
@@ -566,8 +561,14 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		if !ok {
 			return fmt.Errorf("post %s missing from fetched pages", it.Key)
 		}
-		if err := m.deliverFBPost(ctx, portal, fetcher, meta, post); err != nil {
+		confirmed, err := m.deliverFBPost(ctx, portal, fetcher, meta, post)
+		if err != nil {
 			return err
+		}
+		if !confirmed {
+			// Queued but unconfirmed: do not advance the watermark
+			// past it, so the next poll retries delivery.
+			return fmt.Errorf("post %s queued but delivery unconfirmed", it.Key)
 		}
 		delivered++
 		// The watermark only ever moves forward: during catch-up the
@@ -584,6 +585,14 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	})
 	if derr != nil {
 		m.UserLogin.Log.Warn().Err(derr).Msg("FB feed delivery partially failed (watermark at last delivered item; next poll resumes)")
+	}
+	// Advance the resume cursor only now that the batch delivered: a
+	// restart (or crash) before this point must resume the same scan
+	// from the previous cursor/floor, not skip the undelivered pages.
+	if derr == nil && advanceCursor {
+		meta.CatchingUp = true
+		meta.NextCursor = res.ResumeCursor
+		meta.CatchUpFloorID, meta.CatchUpFloorMS, meta.CatchUpFloorSet = floorKey, floorMS, true
 	}
 	// Catch-up state is recorded only after delivery: a failed batch
 	// must not be marked complete, or the posts it never reached are
@@ -655,8 +664,12 @@ func (m *MetaClient) pollFBForYouPortal(ctx context.Context, portal *bridgev2.Po
 		if !ok {
 			return fmt.Errorf("post %s missing from ranked page", it.Key)
 		}
-		if err := m.deliverFBPost(ctx, portal, fetcher, meta, post); err != nil {
+		confirmed, err := m.deliverFBPost(ctx, portal, fetcher, meta, post)
+		if err != nil {
 			return err
+		}
+		if !confirmed {
+			return fmt.Errorf("post %s queued but delivery unconfirmed", it.Key)
 		}
 		meta.RememberID(it.Key)
 		if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
@@ -719,7 +732,11 @@ func (m *MetaClient) pollFBStoriesPortal(ctx context.Context, portal *bridgev2.P
 			meta.LastError = fmt.Sprintf("queue story %s: %s", post.PostID, res.Error)
 			continue
 		}
-		m.waitForFBDelivery(ctx, portal, msgID, len(converted.Parts))
+		if !m.waitForFBDelivery(ctx, portal, msgID, len(converted.Parts)) {
+			// Unconfirmed: leave eligible for the next poll instead
+			// of recording it seen and dropping it for good.
+			continue
+		}
 		meta.RememberID(post.PostID)
 		delivered++
 		if err := portal.Save(ctx); err != nil {

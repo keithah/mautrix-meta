@@ -111,9 +111,11 @@ func (m *MetaClient) feedChatInfo(meta *metaid.FeedPortalMetadata) *bridgev2.Cha
 	}
 	userLocal := &bridgev2.UserLocalPortalInfo{}
 	if meta.Kind == metaid.FeedKindGroup && !m.feedGroupInInbox(meta) {
-		// Space-only group rooms are archived on creation so they never
-		// appear in the inbox (DoneOnCreate -> MarkAsDone) ...
-		userLocal.DoneOnCreate = true
+		// Space-only group rooms are archived by the placement assert
+		// in ensureFeedPortal right after creation (and after the
+		// space link below it) — not via DoneOnCreate here, which
+		// archived before the space link existed and could strand
+		// the room outside both inbox and space.
 		// Group rooms are muted by default (applied on create only;
 		// later user unmutes are respected) — hundreds of groups must
 		// not buzz the inbox. Inbox-listed groups stay unmuted.
@@ -191,17 +193,19 @@ func (m *MetaClient) archiveFeedGroup(ctx context.Context, portal *bridgev2.Port
 // unarchiveFeedGroup pulls a group room back into the inbox.
 // MarkUnread moves an archived chat into the inbox; it is only called
 // on explicit placement changes, never every poll.
-func (m *MetaClient) unarchiveFeedGroup(ctx context.Context, portal *bridgev2.Portal) {
+func (m *MetaClient) unarchiveFeedGroup(ctx context.Context, portal *bridgev2.Portal) bool {
 	if portal.MXID == "" {
-		return
+		return false
 	}
 	dp := m.UserLogin.User.DoublePuppet(ctx)
 	if dp == nil {
-		return
+		return false
 	}
 	if err := dp.MarkUnread(ctx, portal.MXID, true); err != nil {
 		m.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.PortalKey.ID)).Msg("fill: failed to unarchive feed group room")
+		return false
 	}
+	return true
 }
 
 // assertFeedGroupPlacementAfterPoll re-archives a space-only group room
@@ -258,10 +262,14 @@ func (m *MetaClient) assertFeedGroupPlacementNow(ctx context.Context, portal *br
 		// an earlier build (which never recorded the flag). Repeating it
 		// every poll would keep the room permanently unread.
 		if meta.Archived || !meta.PlacementInit {
-			m.unarchiveFeedGroup(ctx, portal)
-			meta.Archived = false
-			meta.PlacementInit = true
-			metaChanged = true
+			// Only advance the flags once the unarchive landed;
+			// otherwise the next poll must retry instead of
+			// believing the room is already in the inbox.
+			if m.unarchiveFeedGroup(ctx, portal) {
+				meta.Archived = false
+				meta.PlacementInit = true
+				metaChanged = true
+			}
 		}
 	} else {
 		// Mute by default, but only when no mute state was ever

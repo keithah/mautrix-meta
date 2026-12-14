@@ -252,9 +252,9 @@ func (c *HTTPClient) MakeGraphQLRequestWithDoc(ctx context.Context, name string,
 			return e.Str("graphql_method", name)
 		})
 	}
-	if err == nil && resp != nil {
-		c.parent.GetCookies().UpdateFromResponse(resp)
-	}
+	// Cookies are merged (and the persistence callback fired) by the
+	// HTTP layer in makeRequest; merging again here would apply a
+	// stale response's cookies after a newer one, out of order.
 	respData = bytes.TrimPrefix(respData, AntiJSPrefix)
 	return resp, respData, err
 }

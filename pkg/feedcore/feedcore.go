@@ -111,6 +111,27 @@ func Collect(fetch Fetcher, startCursor, watermarkKey string, watermarkTime time
 	}
 	for page := 0; page < maxPages; page++ {
 		pg, err := fetch(cursor)
+		if err != nil && len(pg.Items) > 0 {
+			// Partial page (usable posts, broken pagination): absorb
+			// its items, then stop as errored with this cursor kept
+			// for resume — never finalize past unseen pages.
+			for _, it := range pg.Items {
+				if newest.Key == "" {
+					newest = it
+				}
+				if !isAtOrBeforeWatermark(it, watermarkKey, watermarkTime) {
+					collected = append(collected, it)
+				}
+			}
+			return ScanResult{
+				Collected:    sortOldestFirst(collected),
+				ResumeCursor: cursor,
+				Reason:       StopError,
+				Err:          err,
+				NewestKey:    newest.Key,
+				NewestTime:   newest.CreatedAt,
+			}
+		}
 		if err != nil {
 			return ScanResult{
 				Collected:    sortOldestFirst(collected),

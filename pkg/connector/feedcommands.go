@@ -366,8 +366,12 @@ func (m *MetaClient) setFeedGroupPlacement(ctx context.Context, portal *bridgev2
 		override = "inbox"
 	}
 	if meta.PlacementOverride != override {
+		prev := meta.PlacementOverride
 		meta.PlacementOverride = override
 		if err := portal.Save(ctx); err != nil {
+			// Restore so a retry re-attempts the write instead of
+			// believing the (unsaved) override is already stored.
+			meta.PlacementOverride = prev
 			return fmt.Errorf("save placement override: %w", err)
 		}
 	}
@@ -562,6 +566,10 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 		(*old)()
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// Stored synchronously before the goroutine starts, so a
+	// Disconnect racing this startup always finds the cancel func.
+	// (Connect may have pre-stored a cancel for this run; replacing
+	// it here is fine because both wrap the same parent run.)
 	m.feedPollerCancel.Store(&cancel)
 	go func() {
 		defer cancel()
@@ -640,8 +648,9 @@ func (m *MetaClient) pollAllFeedPortals(ctx context.Context) {
 	// session and is the likeliest trigger for Meta invalidating the
 	// cookie session after a few hours.
 	type feedPortal struct {
-		portal *bridgev2.Portal
-		meta   *metaid.FeedPortalMetadata
+		portal       *bridgev2.Portal
+		meta         *metaid.FeedPortalMetadata
+		lastPolledMS int64
 	}
 	var due []feedPortal
 	for _, p := range portals {
@@ -660,12 +669,16 @@ func (m *MetaClient) pollAllFeedPortals(ctx context.Context) {
 			continue
 		}
 		pmeta, _ := portal.Metadata.(*metaid.PortalMetadata)
-		if pmeta == nil || pmeta.Feed == nil || pmeta.Feed.Disabled {
+		if pmeta == nil || pmeta.Feed == nil || pmeta.Feed.Disabled || portal.MXID == "" {
+			// No room yet (creation failed): polling would queue
+			// into nothing. The next tick's ensure retries creation.
 			continue
 		}
-		due = append(due, feedPortal{portal: portal, meta: pmeta.Feed})
+		// Snapshot the poll time at collection: the comparator must
+		// not re-read live metadata a concurrent poll is writing.
+		due = append(due, feedPortal{portal: portal, meta: pmeta.Feed, lastPolledMS: pmeta.Feed.LastPolledMS})
 	}
-	sort.Slice(due, func(i, j int) bool { return due[i].meta.LastPolledMS < due[j].meta.LastPolledMS })
+	sort.Slice(due, func(i, j int) bool { return due[i].lastPolledMS < due[j].lastPolledMS })
 	for i, item := range due {
 		// Placement is asserted after delivery (see deliverFBPost); an
 		// assert here would archive a room before its posts land and
