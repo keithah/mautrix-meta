@@ -539,6 +539,39 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	if meta.IsForYou() {
 		return m.pollFBForYouPortal(ctx, portal, meta, fetcher, fetch, postsByKey)
 	}
+	// Freshness first: while a backlog scan is in progress, newer posts
+	// keep arriving at the head. Walking only the saved cursor left the
+	// room hours stale (the scan drains oldest-first). Fetch the head
+	// page against the real watermark and deliver anything new before
+	// resuming the backlog scan below.
+	if meta.CatchingUp && meta.LastPostTimeMS > 0 {
+		var wmTime time.Time
+		wmTime = time.UnixMilli(meta.LastPostTimeMS)
+		head := feedcore.Collect(fetch, "", meta.LastPostID, wmTime, 2)
+		if head.Reason != feedcore.StopError && len(head.Collected) > 0 {
+			_, _, _, derr := feedcore.DeliverAll(head.Collected, func(it feedcore.Item) error {
+				post, ok := postsByKey[it.Key]
+				if !ok {
+					return fmt.Errorf("post %s missing from fetched pages", it.Key)
+				}
+				confirmed, err := m.deliverFBPost(ctx, portal, fetcher, meta, post)
+				if err != nil {
+					return err
+				}
+				if !confirmed {
+					return fmt.Errorf("post %s queued but delivery unconfirmed", it.Key)
+				}
+				if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
+					meta.LastPostID = it.Key
+					meta.LastPostTimeMS = ms
+				}
+				return portal.Save(ctx)
+			})
+			if derr != nil {
+				m.UserLogin.Log.Warn().Err(derr).Msg("FB feed head-pass delivery partially failed")
+			}
+		}
+	}
 	startCursor, floorKey, floorMS := meta.ScanStart()
 	var wmTime time.Time
 	if floorMS > 0 {
@@ -686,7 +719,10 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 // rather than the timestamp watermark; each cycle fetches the head page
 // once and delivers only posts not seen before, in ranked order.
 func (m *MetaClient) pollFBForYouPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata, fetcher *fbfeed.Fetcher, fetch func(string) (feedcore.Page, error), postsByKey map[string]fbfeed.Post) error {
-	res := feedcore.CollectRanked(fetch, 1)
+	// Ranked pages repeat heavily between polls and page 1 alone often
+	// carries nothing new; walk a few pages per cycle so the room
+	// actually fills. SeenIDs dedupe keeps this cheap on repeats.
+	res := feedcore.CollectRanked(fetch, 5)
 	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Msg("FB For You feed poll collected")
 	if res.Reason == feedcore.StopError {
 		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)

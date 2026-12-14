@@ -79,6 +79,7 @@ type fbAttachment struct {
 
 type fbMedia struct {
 	Typename  string `json:"__typename"`
+	ID        string `json:"id"`
 	URL       string `json:"url"`
 	Permalink string `json:"permalink_url"`
 	Message   struct {
@@ -420,6 +421,23 @@ func IsMonotonicChronological(posts []Post) bool {
 	return true
 }
 
+// mediaDedupeKey normalizes a video URL for dedupe: strip query and
+// fragment so signed/rendition variants of the same file collapse.
+// IDs (when present) are stronger: id:<mediaID>.
+func mediaDedupeKey(item MediaItem, mediaID string) string {
+	if item.Kind != "video" {
+		return ""
+	}
+	if mediaID != "" {
+		return "id:" + mediaID
+	}
+	u := item.URL
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	return "url:" + u
+}
+
 func collectAttachmentMedia(att fbAttachment, p *Post, seenMedia map[string]bool) {
 	md := att.Styles.Attachment.Media
 	if md.Typename == "" && md.URL == "" && len(md.VideoDeliveryResponseFragment.Result.ProgressiveURLs) == 0 && md.PhotoImage == nil && md.Image.URI == "" && md.ViewerImage.URI == "" && md.Photo.Image.URI == "" && md.Permalink == "" {
@@ -467,10 +485,21 @@ func collectAttachmentMedia(att fbAttachment, p *Post, seenMedia map[string]bool
 	default:
 		return
 	}
-	if item.URL == "" || seenMedia[item.URL] {
+	if item.URL == "" {
+		return
+	}
+	// Dedupe by URL and by video identity: the same attachment is
+	// walked twice (top-level + comet_sections) and reel renditions
+	// differ between copies (different progressive URLs), so URL-only
+	// dedupe delivered the same video twice.
+	key := mediaDedupeKey(item, md.ID)
+	if seenMedia[item.URL] || (key != "" && seenMedia[key]) {
 		return
 	}
 	seenMedia[item.URL] = true
+	if key != "" {
+		seenMedia[key] = true
+	}
 	p.MediaItems = append(p.MediaItems, item)
 	if item.Kind == "video" {
 		p.VideoURLs = append(p.VideoURLs, item.URL)

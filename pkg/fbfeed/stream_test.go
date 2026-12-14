@@ -162,6 +162,26 @@ func TestLiveNestedAttachmentDeduped(t *testing.T) {
 	}
 }
 
+// Reel media appears at top level and under comet_sections with
+// different progressive rendition URLs; dedupe by media id so the
+// same video is not delivered twice.
+func TestReelMediaDedupedByID(t *testing.T) {
+	// Reel media appears at top level and under comet_sections with
+	// different progressive rendition URLs; dedupe by media id so the
+	// same video is not delivered twice.
+	feed := `{"data": {"viewer": {"news_feed": {"edges": [{"node": {"__typename": "Story", "post_id": "r1", "creation_time": 1797197000, "actors": [{"id": "1", "name": "Ann"}], "message": {"text": "x"}, "wwwURL": "https://www.facebook.com/reel/9/", "feedback": {"id": "fb-r1", "comment_count": {"total_count": 0}}, "attachments": [{"styles": {"attachment": {"media": {"__typename": "Video", "id": "42", "width": 720, "height": 1280, "videoDeliveryResponseFragment": {"videoDeliveryResponseResult": {"progressive_urls": [{"progressive_url": "https://cdn.example/v1.mp4?sig=a"}]}}}}}}], "comet_sections": {"content": {"story": {"attachments": [{"styles": {"attachment": {"media": {"__typename": "Video", "id": "42", "width": 720, "height": 1280, "videoDeliveryResponseFragment": {"videoDeliveryResponseResult": {"progressive_urls": [{"progressive_url": "https://cdn.example/v1.mp4?sig=b"}]}}}}}}]}}}}}], "page_info": {"end_cursor": "E", "has_next_page": false}}}}}`
+	posts, _, err := ParseGroupFeed([]byte(feed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 || len(posts[0].MediaItems) != 1 {
+		t.Fatalf("want 1 post with 1 deduped video, got %+v", posts)
+	}
+	if posts[0].MediaItems[0].Kind != "video" {
+		t.Fatalf("want video, got %+v", posts[0].MediaItems[0])
+	}
+}
+
 // A group story whose destination is nested rather than top-level must still
 // be recognised as a group post, so it never lands in the Home room.
 func TestGroupStoryIdentifiedFromPermalink(t *testing.T) {
