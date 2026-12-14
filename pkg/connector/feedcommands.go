@@ -652,9 +652,9 @@ func (m *MetaClient) pollAllFeedPortals(ctx context.Context) {
 	}
 	sort.Slice(due, func(i, j int) bool { return due[i].meta.LastPolledMS < due[j].meta.LastPolledMS })
 	for i, item := range due {
-		if item.meta.Kind == metaid.FeedKindGroup {
-			m.assertFeedGroupPlacementNow(ctx, item.portal, item.meta)
-		}
+		// Placement is asserted after delivery (see deliverFBPost); an
+		// assert here would archive a room before its posts land and
+		// then leave it in the inbox until the next cycle.
 		// LastPolledMS is written by the poll itself, under the portal
 		// lock, so two poll paths cannot interleave on the metadata.
 		m.pollFBFeedPortalLogged(ctx, item.portal, item.meta)
