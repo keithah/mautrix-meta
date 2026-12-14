@@ -253,3 +253,49 @@ func TestVideoPostSingleRendition(t *testing.T) {
 		t.Fatalf("want 1 image + 1 video, got %d image(s), %d video(s): %+v", imgs, vids, p.MediaURLs)
 	}
 }
+
+// TestCarouselKeepsEveryChildMedia: a carousel is a single post, so every
+// child's media has to reach the mirror — not just the first.
+func TestCarouselKeepsEveryChildMedia(t *testing.T) {
+	body := []byte(`{"status":"ok","feed_items":[{"media_or_ad":{
+		"pk": 4051999000000000001, "code": "CarouselAbc", "taken_at": 1797198760,
+		"media_type": 8,
+		"user": {"pk": 42, "username": "carouseluser", "full_name": "Carousel User"},
+		"caption": {"text": "three of them"},
+		"carousel_media": [
+			{"pk": 11, "media_type": 1, "image_versions2": {"candidates": [
+				{"url": "https://cdn.example/a1.jpg", "width": 1080, "height": 1350},
+				{"url": "https://cdn.example/a2.jpg", "width": 640, "height": 800}]}},
+			{"pk": 12, "media_type": 1, "image_versions2": {"candidates": [
+				{"url": "https://cdn.example/b1.jpg", "width": 1080, "height": 1350}]}},
+			{"pk": 13, "media_type": 2, "image_versions2": {"candidates": [
+				{"url": "https://cdn.example/c-poster.jpg", "width": 720, "height": 1280}]},
+			 "video_versions": [{"url": "https://cdn.example/c.mp4", "width": 720, "height": 1280}]}
+		]
+	}}],"next_max_id":"n1","more_available":true}`)
+
+	posts, next, more, err := ParseTimeline(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 || next != "n1" || !more {
+		t.Fatalf("posts=%d next=%q more=%v", len(posts), next, more)
+	}
+	got := posts[0].MediaURLs
+	// One best rendition per child, plus the video's own rendition.
+	if len(got) != 4 {
+		t.Fatalf("media urls = %d (%+v), want 4", len(got), got)
+	}
+	urls := map[string]bool{}
+	for _, m := range got {
+		urls[m.URL] = true
+	}
+	for _, want := range []string{"https://cdn.example/a1.jpg", "https://cdn.example/b1.jpg", "https://cdn.example/c-poster.jpg", "https://cdn.example/c.mp4"} {
+		if !urls[want] {
+			t.Errorf("missing media %s in %+v", want, got)
+		}
+	}
+	if len(posts[0].CarouselIDs) != 3 {
+		t.Errorf("carousel ids = %v, want 3", posts[0].CarouselIDs)
+	}
+}

@@ -7,15 +7,22 @@
       "created_at_utc": 1700000200000000,
       "comment_like_count": 4,
       "child_comment_count": 1,
-      "user": {"pk": 555, "username": "bob"}
+      "user": {
+        "pk": 555,
+        "username": "bob",
+        "full_name": "Bob Example"
+      }
     },
     {
       "pk": 9002,
-      "text": "second",
+      "text": "example text 236",
       "created_at_utc": 1700000100,
       "comment_like_count": 0,
       "child_comment_count": 0,
-      "user": {"pk": 666, "username": "erin"}
+      "user": {
+        "pk": 666,
+        "username": "example_user_18"
+      }
     }
   ],
   "next_max_id": "MAX1",

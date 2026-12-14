@@ -2,6 +2,7 @@ package fbfeed
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -27,13 +28,21 @@ func TestParseAlbumSubattachments(t *testing.T) {
 	if len(p.MediaItems) != 2 {
 		t.Fatalf("MediaItems = %d, want 2 (album nodes): %+v", len(p.MediaItems), p.MediaItems)
 	}
+	seen := map[string]bool{}
 	for i, mi := range p.MediaItems {
 		if mi.Kind != "image" || mi.URL == "" {
 			t.Fatalf("MediaItems[%d] = %+v, want image with URL", i, mi)
 		}
-		if mi.URL != "https://scontent.example/photo0.jpg" && mi.URL != "https://scontent.example/photo1.jpg" {
-			t.Fatalf("MediaItems[%d].URL = %q, want viewer_image rendition (redacted fixture)", i, mi.URL)
+		// The fixture's URLs are redacted placeholders; what matters is
+		// that each album node contributed its own rendition rather than
+		// the bare top-level media stub.
+		if !strings.HasPrefix(mi.URL, "https://scontent.example/") {
+			t.Fatalf("MediaItems[%d].URL = %q, want a redacted fixture rendition", i, mi.URL)
 		}
+		if seen[mi.URL] {
+			t.Fatalf("MediaItems[%d] repeats %q: album nodes collapsed", i, mi.URL)
+		}
+		seen[mi.URL] = true
 		if mi.Width == 0 || mi.Height == 0 {
 			t.Fatalf("MediaItems[%d] missing dimensions: %+v", i, mi)
 		}

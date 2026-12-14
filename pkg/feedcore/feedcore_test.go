@@ -81,3 +81,38 @@ func TestDeliverAllStopsOnError(t *testing.T) {
 		t.Fatalf("n=%d key=%q err=%v", n, key, err)
 	}
 }
+
+// TestCollectResumeNeedsTheFloorWatermark pins the invariant the pollers
+// rely on for catch-up: resuming a capped scan works only while the
+// filter watermark is still the value from before the scan, because the
+// pages being resumed into are older than the watermark delivery advances.
+func TestCollectResumeNeedsTheFloorWatermark(t *testing.T) {
+	pages := map[string]Page{
+		"":   {Items: []Item{mkItem("e", 500), mkItem("d", 400)}, EndCursor: "n1", HasNext: true},
+		"n1": {Items: []Item{mkItem("c", 300), mkItem("b", 200)}, EndCursor: "n2", HasNext: true},
+		"n2": {Items: []Item{mkItem("a", 100)}},
+	}
+	fetch := func(cursor string) (Page, error) { return pages[cursor], nil }
+
+	res := Collect(fetch, "", "", time.Time{}, 2)
+	if res.Reason != StopCapMore || res.ResumeCursor != "n2" {
+		t.Fatalf("first scan: %+v", res)
+	}
+
+	// Against the watermark delivery reached (newest = e at 500), the
+	// resumed pages look entirely seen: this is the bug the floor avoids.
+	advanced := Collect(fetch, res.ResumeCursor, "e", time.Unix(500, 0), 3)
+	if advanced.Reason != StopCaughtUp || len(advanced.Collected) != 0 {
+		t.Fatalf("advanced watermark should collect nothing, got %+v", advanced)
+	}
+
+	// Against the floor (empty = nothing bridged yet), the resumed pages
+	// are collected, which is what a catch-up poll must do.
+	withFloor := Collect(fetch, res.ResumeCursor, "", time.Time{}, 3)
+	if withFloor.Reason != StopExhausted {
+		t.Fatalf("floor scan reason=%v want exhausted", withFloor.Reason)
+	}
+	if len(withFloor.Collected) != 1 || withFloor.Collected[0].Key != "a" {
+		t.Fatalf("floor scan collected=%+v", withFloor.Collected)
+	}
+}

@@ -2,11 +2,14 @@
   "child_comments": [
     {
       "pk": 9101,
-      "text": "agreed",
+      "text": "example text 219",
       "created_at_utc": 1700000250,
       "comment_like_count": 1,
       "child_comment_count": 0,
-      "user": {"pk": 777, "username": "frank"}
+      "user": {
+        "pk": 777,
+        "username": "example_user_1"
+      }
     }
   ],
   "next_max_child_cursor": "CHILD1",
