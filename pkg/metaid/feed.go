@@ -5,8 +5,14 @@ import "maunium.net/go/mautrix/bridgev2/networkid"
 // Feed portal kinds. The portal ID is "feed/<kind>[/<sub>]" in the
 // connector's feed namespace (Receivers isolate logins).
 const (
-	FeedKindHome  = "home"
-	FeedKindGroup = "group"
+	FeedKindHome       = "home"
+	FeedKindForYou     = "foryou"
+	FeedKindGroup      = "group"
+	PlacementInbox     = "inbox"
+	PlacementSpace     = "space"
+	FeedVariantRecent  = "followers_recent"
+	FeedVariantForYou  = "for_you"
+	FeedSeenWindowSize = 2000
 )
 
 // FeedPortalMetadata is stored on feed-mirror portals only.
@@ -14,8 +20,17 @@ const (
 // bridgev2's portal metadata round-trip owns persistence; the poller
 // saves after each successful cycle.
 type FeedPortalMetadata struct {
-	// Kind is "home" or "group".
+	// Kind is "home" (followers recent), "foryou" (ranked For You), or
+	// "group".
 	Kind string `json:"kind"`
+	// Variant distinguishes home spellings for display/migration:
+	// FeedVariantRecent (chronological followers) or FeedVariantForYou
+	// (ranked For You).
+	Variant string `json:"variant,omitempty"`
+	// SeenIDs is a bounded newest-delivered-first window used only by
+	// ranked For You portals, whose pages are not chronological and
+	// therefore cannot use the timestamp watermark safely.
+	SeenIDs []string `json:"seen_ids,omitempty"`
 	// GroupID is the FB group id for kind=group portals ("" for home).
 	GroupID string `json:"group_id,omitempty"`
 	// GroupName is the room display name suffix for group portals.
@@ -86,7 +101,7 @@ func FeedPortalID(kind, sub string) networkid.PortalID {
 // IsFeedPortalID reports whether a portal ID is in the feed namespace.
 func IsFeedPortalID(id networkid.PortalID) bool {
 	s := string(id)
-	return s == "feed/home" || len(s) > len("feed/group/") && s[:len("feed/group/")] == "feed/group/"
+	return s == "feed/home" || s == "feed/foryou" || len(s) > len("feed/group/") && s[:len("feed/group/")] == "feed/group/"
 }
 
 // ParseFeedPortal extracts (kind, sub) from a feed portal ID.
@@ -94,6 +109,9 @@ func ParseFeedPortal(id networkid.PortalID) (kind, sub string, ok bool) {
 	s := string(id)
 	if s == "feed/home" {
 		return FeedKindHome, "", true
+	}
+	if s == "feed/foryou" {
+		return FeedKindForYou, "", true
 	}
 	const gp = "feed/group/"
 	if len(s) > len(gp) && s[:len(gp)] == gp {
@@ -126,4 +144,44 @@ func (m *FeedPortalMetadata) ScanStart() (cursor, floorKey string, floorMS int64
 		return m.NextCursor, m.CatchUpFloorID, m.CatchUpFloorMS
 	}
 	return m.NextCursor, m.LastPostID, m.LastPostTimeMS
+}
+
+// IsForYou reports whether this portal uses the ranked For You timeline,
+// whose order is algorithmic rather than chronological.
+func (m *FeedPortalMetadata) IsForYou() bool {
+	return m != nil && (m.Kind == FeedKindForYou || m.Variant == FeedVariantForYou)
+}
+
+// HasSeenID reports whether id is in this portal's bounded For You
+// delivery window.
+func (m *FeedPortalMetadata) HasSeenID(id string) bool {
+	if m == nil || id == "" {
+		return false
+	}
+	for _, seen := range m.SeenIDs {
+		if seen == id {
+			return true
+		}
+	}
+	return false
+}
+
+// RememberID records id at the front of the bounded For You window.
+// It is a no-op for duplicate ids apart from moving that id to the
+// front, so retries do not consume extra window slots.
+func (m *FeedPortalMetadata) RememberID(id string) {
+	if m == nil || id == "" {
+		return
+	}
+	ids := m.SeenIDs[:0]
+	for _, seen := range m.SeenIDs {
+		if seen != id {
+			ids = append(ids, seen)
+		}
+	}
+	ids = append([]string{id}, ids...)
+	if len(ids) > FeedSeenWindowSize {
+		ids = ids[:FeedSeenWindowSize]
+	}
+	m.SeenIDs = ids
 }

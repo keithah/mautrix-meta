@@ -243,3 +243,45 @@ func DeliverAll(items []Item, deliver DeliverFunc) (delivered int, newestKey str
 	}
 	return delivered, newestKey, newestTime, nil
 }
+
+// CollectRanked fetches up to maxPages from the head (cursor ignored
+// beyond following EndCursor within this pass) and returns deliverable
+// items in fetched (ranked) order, de-duplicated within the pass.
+// Unlike Collect it applies no watermark: ranked feeds are not
+// chronological, so seen-ID state owned by the caller is the dedupe
+// mechanism. ResumeCursor carries the last EndCursor for logging only.
+func CollectRanked(fetch Fetcher, maxPages int) ScanResult {
+	if maxPages <= 0 {
+		maxPages = 1
+	}
+	var out []Item
+	seen := map[string]bool{}
+	cursor := ""
+	reason := StopExhausted
+	var newest Item
+	for page := 0; page < maxPages; page++ {
+		pg, err := fetch(cursor)
+		if err != nil {
+			return ScanResult{Collected: out, ResumeCursor: cursor, Reason: StopError, Err: err, NewestKey: newest.Key, NewestTime: newest.CreatedAt}
+		}
+		for _, it := range pg.Items {
+			if it.Key == "" || seen[it.Key] {
+				continue
+			}
+			seen[it.Key] = true
+			out = append(out, it)
+			if newest.Key == "" {
+				newest = it
+			}
+		}
+		cursor = pg.EndCursor
+		if !pg.HasNext || pg.EndCursor == "" {
+			reason = StopExhausted
+			break
+		}
+		if page == maxPages-1 {
+			reason = StopCapMore
+		}
+	}
+	return ScanResult{Collected: out, ResumeCursor: cursor, Reason: reason, NewestKey: newest.Key, NewestTime: newest.CreatedAt}
+}

@@ -38,7 +38,7 @@ thread_backfill:
   max_concurrent: 0
 
 # Chronological feed mirror room (IG Following feed, no ads).
-# Read-only room; create it with `!ig feed home` from the management room.
+# Read-only rooms; create them with `!ig feed home` (followers recent) or `!ig feed foryou` from the management room.
 # Disabled unless enabled is true.
 feed:
   enabled: false

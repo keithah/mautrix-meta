@@ -70,7 +70,10 @@ func PermalinkFor(code string) string {
 // units use different keys and are skipped by leaving MediaOrAd nil.
 type timelineResponse struct {
 	FeedItems []struct {
-		MediaOrAd *responses.Items `json:"media_or_ad"`
+		MediaOrAd    *responses.Items `json:"media_or_ad"`
+		ExploreStory *struct {
+			MediaOrAd *responses.Items `json:"media_or_ad"`
+		} `json:"explore_story"`
 	} `json:"feed_items"`
 	NextMaxID     string `json:"next_max_id"`
 	MoreAvailable bool   `json:"more_available"`
@@ -81,18 +84,25 @@ type timelineResponse struct {
 // organic posts (newest-first as sent), the next cursor, and whether more
 // pages exist. Ad/suggested units are dropped here — never delivered.
 func ParseTimeline(body []byte) ([]Post, string, bool, error) {
-	return parseTimeline(body, false)
+	return parseTimeline(body, false, false)
 }
 
 // ParseTimelineIncludingAds keeps ad units (flagged Sponsored) so probes can
 // report what was filtered. Delivery code must use ParseTimeline. Note:
-// recommended/explore units are still dropped — they are not ads, they are
-// other people's content the account does not follow.
+// recommended/explore units are still dropped here; For You uses
+// ParseTimelineForYou instead.
 func ParseTimelineIncludingAds(body []byte) ([]Post, string, bool, error) {
-	return parseTimeline(body, true)
+	return parseTimeline(body, true, false)
 }
 
-func parseTimeline(body []byte, includeAds bool) ([]Post, string, bool, error) {
+// ParseTimelineForYou parses one ranked For You page: followed media and
+// recommended explore_story media are returned, while paid placements are
+// still hard-filtered. Callers must treat the order as algorithmic.
+func ParseTimelineForYou(body []byte) ([]Post, string, bool, error) {
+	return parseTimeline(body, false, true)
+}
+
+func parseTimeline(body []byte, includeAds, includeRecommended bool) ([]Post, string, bool, error) {
 	var resp timelineResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, "", false, fmt.Errorf("igfeed: unmarshal timeline: %w", err)
@@ -102,13 +112,17 @@ func parseTimeline(body []byte, includeAds bool) ([]Post, string, bool, error) {
 	}
 	posts := make([]Post, 0, len(resp.FeedItems))
 	for _, fi := range resp.FeedItems {
-		if fi.MediaOrAd == nil {
+		item := fi.MediaOrAd
+		if item == nil && includeRecommended && fi.ExploreStory != nil {
+			item = fi.ExploreStory.MediaOrAd
+		}
+		if item == nil {
 			continue // ad / suggested / story unit — never mirrored
 		}
-		if isSponsoredItem(fi.MediaOrAd) && !includeAds {
+		if isSponsoredItem(item) && !includeAds {
 			continue // paid placement inside media_or_ad — hard filter
 		}
-		posts = append(posts, mapItem(fi.MediaOrAd))
+		posts = append(posts, mapItem(item))
 	}
 	return posts, resp.NextMaxID, resp.MoreAvailable, nil
 }

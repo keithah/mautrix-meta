@@ -52,6 +52,10 @@ func groupFeedVars(groupID, cursor string, count int) map[string]any {
 }
 
 func homeFeedVars(cursor string, count int) map[string]any {
+	return homeFeedVarsOrder(cursor, count, "MOST_RECENT")
+}
+
+func homeFeedVarsOrder(cursor string, count int, orderby string) map[string]any {
 	var cur any
 	if cursor != "" {
 		cur = cursor
@@ -59,7 +63,7 @@ func homeFeedVars(cursor string, count int) map[string]any {
 	vars := map[string]any{
 		"count": count, "cursor": cur, "feedLocation": "NEWSFEED",
 		"feedStyle": "DEFAULT", "feedbackSource": 1,
-		"orderby": []string{"MOST_RECENT"}, "scale": 1,
+		"orderby": []string{orderby}, "scale": 1,
 		"privacySelectorRenderLocation": "COMET_STREAM",
 		"renderLocation":                "homepage_stream", "refreshMode": "AUTO",
 		"useDefaultActor": false, "connectionClass": "EXCELLENT",

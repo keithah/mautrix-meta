@@ -37,16 +37,20 @@ var cmdFeed = &commands.FullHandler{
 	Aliases: []string{"feeds"},
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionChats,
-		Description: "Manage the chronological IG Following feed room. Subcommands: `feed home`, `feed status`, `feed toggle`, `feed reset` (delete and rebuild the room).",
-		Args:        "[home|status|toggle|reset] ...",
+		Description: "Manage the IG feed rooms: `feed home` (followers recent), `feed foryou`, `feed status`, `feed toggle`, `feed reset` (delete and rebuild this room).",
+		Args:        "[home|foryou|status|toggle|reset] ...",
 	},
 	RequiresLogin: true,
 }
 
-// igFeedChatInfo builds static room info for the IG feed portal.
-func (ic *IGClient) igFeedChatInfo() *bridgev2.ChatInfo {
-	name := "IG Home"
-	topic := "Chronological Instagram Following feed (no ads). Read-only feed room."
+// igFeedChatInfo builds static room info for an IG feed portal.
+func (ic *IGClient) igFeedChatInfo(meta *metaid.FeedPortalMetadata) *bridgev2.ChatInfo {
+	name := "ig - followers recent"
+	topic := "Chronological Instagram followers recent feed (no ads). Read-only feed room."
+	if meta != nil && meta.IsForYou() {
+		name = "ig - for you"
+		topic = "Ranked Instagram For You feed (no ads). Read-only feed room."
+	}
 	roomType := database.RoomTypeDefault
 	icon := &bridgev2.Avatar{MXC: id.ContentURIString("mxc://maunium.net/JxjlbZUlCPULEeHZSwleUXQv")}
 	members := bridgev2.ChatMemberMap{}
@@ -73,9 +77,13 @@ func (ic *IGClient) igFeedChatInfo() *bridgev2.ChatInfo {
 	}
 }
 
-// ensureIGFeedPortal gets/creates the feed/home portal row + room.
-func (ic *IGClient) ensureIGFeedPortal(ctx context.Context) (*bridgev2.Portal, *metaid.FeedPortalMetadata, error) {
-	key := networkid.PortalKey{ID: metaid.FeedPortalID(metaid.FeedKindHome, ""), Receiver: ic.UserLogin.ID}
+// ensureIGFeedPortal gets/creates a feed portal row + room for kind
+// (FeedKindHome = followers recent, FeedKindForYou = ranked For You).
+func (ic *IGClient) ensureIGFeedPortal(ctx context.Context, kind string) (*bridgev2.Portal, *metaid.FeedPortalMetadata, error) {
+	if kind == "" {
+		kind = metaid.FeedKindHome
+	}
+	key := networkid.PortalKey{ID: metaid.FeedPortalID(kind, ""), Receiver: ic.UserLogin.ID}
 	portal, err := ic.Main.Bridge.GetPortalByKey(ctx, key)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get/create feed portal: %w", err)
@@ -85,12 +93,16 @@ func (ic *IGClient) ensureIGFeedPortal(ctx context.Context) (*bridgev2.Portal, *
 		return nil, nil, fmt.Errorf("feed portal has no metadata")
 	}
 	if pmeta.Feed == nil {
-		pmeta.Feed = &metaid.FeedPortalMetadata{Kind: metaid.FeedKindHome}
+		variant := metaid.FeedVariantRecent
+		if kind == metaid.FeedKindForYou {
+			variant = metaid.FeedVariantForYou
+		}
+		pmeta.Feed = &metaid.FeedPortalMetadata{Kind: kind, Variant: variant}
 		if err := portal.Save(ctx); err != nil {
 			return nil, nil, fmt.Errorf("save feed portal metadata: %w", err)
 		}
 	}
-	info := ic.igFeedChatInfo()
+	info := ic.igFeedChatInfo(pmeta.Feed)
 	if portal.MXID == "" {
 		if err := portal.CreateMatrixRoom(ctx, ic.UserLogin, info); err != nil {
 			return nil, nil, fmt.Errorf("create feed room: %w", err)
@@ -323,7 +335,7 @@ func (ic *IGClient) convertIGFeedComment(c igfeed.Comment) *bridgev2.ConvertedMe
 
 // igFeedMessageID scopes media ids per portal (home keeps the bare pk).
 func igFeedMessageID(portalID networkid.PortalID, pk string) networkid.MessageID {
-	if portalID == "feed/home" || portalID == "" {
+	if portalID == "feed/home" || portalID == "feed/foryou" || portalID == "" {
 		return networkid.MessageID(pk)
 	}
 	return networkid.MessageID(string(portalID) + "/" + pk)
@@ -435,7 +447,7 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 	}
 	postsByKey := map[string]igfeed.Post{}
 	fetch := func(cursor string) (feedcore.Page, error) {
-		posts, next, more, err := ic.Client.FetchTimelinePage(ctx, igfeedFollowingOptions(cursor))
+		posts, next, more, err := ic.Client.FetchTimelinePage(ctx, ic.timelineOptionsFor(meta, cursor))
 		if err != nil {
 			return feedcore.Page{}, err
 		}
@@ -445,6 +457,9 @@ func (ic *IGClient) pollIGFeedPortal(ctx context.Context, portal *bridgev2.Porta
 			postsByKey[p.ID] = p
 		}
 		return feedcore.Page{Items: items, EndCursor: next, HasNext: more}, nil
+	}
+	if meta.IsForYou() {
+		return ic.pollIGForYouPortal(ctx, portal, meta, fetch, postsByKey)
 	}
 	startCursor, floorKey, floorMS := meta.ScanStart()
 	var wmTime time.Time
@@ -550,6 +565,65 @@ func igfeedFollowingOptions(cursor string) instameow.TimelineOptions {
 		PaginationSource: "following",
 		Variant:          "following",
 	}
+}
+
+// igfeedForYouOptions builds the ranked For You timeline options: the
+// default cold-start ranked fetch, parsed with recommended units kept.
+func igfeedForYouOptions(cursor string) instameow.TimelineOptions {
+	return instameow.TimelineOptions{
+		MaxID:  cursor,
+		ForYou: true,
+	}
+}
+
+func (ic *IGClient) timelineOptionsFor(meta *metaid.FeedPortalMetadata, cursor string) instameow.TimelineOptions {
+	if meta != nil && meta.IsForYou() {
+		return igfeedForYouOptions(cursor)
+	}
+	return igfeedFollowingOptions(cursor)
+}
+
+// pollIGForYouPortal polls the ranked IG For You portal. Ranked order is
+// algorithmic, so delivery is deduped by the bounded SeenIDs window; each
+// cycle fetches the head page once and delivers unseen posts in order.
+func (ic *IGClient) pollIGForYouPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata, fetch func(string) (feedcore.Page, error), postsByKey map[string]igfeed.Post) error {
+	res := feedcore.CollectRanked(fetch, 1)
+	ic.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Bool("has_native", ic.Client.HasNativeSession()).Msg("IG For You feed poll collected")
+	if res.Reason == feedcore.StopError {
+		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
+		_ = portal.Save(ctx)
+		return nil
+	}
+	meta.LastError = ""
+	meta.LastPolledMS = time.Now().UnixMilli()
+	_, _, _, derr := feedcore.DeliverAll(res.Collected, func(it feedcore.Item) error {
+		if meta.HasSeenID(it.Key) {
+			return nil
+		}
+		post, ok := postsByKey[it.Key]
+		if !ok {
+			return fmt.Errorf("post %s missing from ranked page", it.Key)
+		}
+		if err := ic.deliverIGPost(ctx, portal, post); err != nil {
+			return err
+		}
+		meta.RememberID(it.Key)
+		if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
+			meta.LastPostID = it.Key
+			meta.LastPostTimeMS = ms
+		}
+		if err := portal.Save(ctx); err != nil {
+			return fmt.Errorf("save seen window after %s: %w", it.Key, err)
+		}
+		return nil
+	})
+	if derr != nil {
+		ic.UserLogin.Log.Warn().Err(derr).Msg("IG For You feed delivery partially failed")
+	}
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save For You feed state: %w", err)
+	}
+	return nil
 }
 
 func (ic *IGClient) pollIGFeedPortalLogged(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) {
@@ -666,6 +740,8 @@ func fnFeed(ce *commands.Event) {
 	switch sub {
 	case "home":
 		fnIGFeedHome(ce)
+	case "foryou":
+		fnIGFeedForYou(ce)
 	case "status":
 		fnIGFeedStatus(ce)
 	case "toggle":
@@ -673,11 +749,15 @@ func fnFeed(ce *commands.Event) {
 	case "reset":
 		fnIGFeedReset(ce)
 	default:
-		ce.Reply("Usage: `!ig feed home`, `!ig feed status`, `!ig feed toggle`, `!ig feed reset` (delete + rebuild this feed room)")
+		ce.Reply("Usage: `!ig feed home` (followers recent), `!ig feed foryou`, `!ig feed status`, `!ig feed toggle`, `!ig feed reset` (delete + rebuild this feed room)")
 	}
 }
 
-func fnIGFeedHome(ce *commands.Event) {
+func fnIGFeedHome(ce *commands.Event) { fnIGFeedKind(ce, metaid.FeedKindHome) }
+
+func fnIGFeedForYou(ce *commands.Event) { fnIGFeedKind(ce, metaid.FeedKindForYou) }
+
+func fnIGFeedKind(ce *commands.Event, kind string) {
 	cli := igFeedClient(ce)
 	if cli == nil {
 		ce.Reply("Not logged in")
@@ -687,17 +767,21 @@ func fnIGFeedHome(ce *commands.Event) {
 		ce.Reply("Feed mirroring is disabled (set `feed.enabled: true` in the config and restart)")
 		return
 	}
-	portal, meta, err := cli.ensureIGFeedPortal(ce.Ctx)
+	portal, meta, err := cli.ensureIGFeedPortal(ce.Ctx, kind)
+	label := "ig - followers recent"
+	if kind == metaid.FeedKindForYou {
+		label = "ig - for you"
+	}
 	if err != nil {
 		ce.Log.Err(err).Msg("Failed to ensure IG feed portal")
-		ce.Reply(fmt.Sprintf("Failed to create IG Home feed room: %v", err))
+		ce.Reply(fmt.Sprintf("Failed to create %s feed room: %v", label, err))
 		return
 	}
 	room := portal.MXID
 	if room == "" {
 		room = "(room pending)"
 	}
-	ce.Reply(fmt.Sprintf("IG Home feed room: %s (last post %s, errors: %s)", room, meta.LastPostID, meta.LastError))
+	ce.Reply(fmt.Sprintf("%s feed room: %s (last post %s, errors: %s)", label, room, meta.LastPostID, meta.LastError))
 	go cli.pollIGFeedPortalLogged(ce.Ctx, portal, meta)
 }
 
@@ -741,7 +825,11 @@ func fnIGFeedReset(ce *commands.Event) {
 		return
 	}
 	// Recreate immediately so the user does not have to wait for the tick.
-	if _, _, err := cli.ensureIGFeedPortal(ce.Ctx); err != nil {
+	kind := meta.Feed.Kind
+	if kind == "" {
+		kind = metaid.FeedKindHome
+	}
+	if _, _, err := cli.ensureIGFeedPortal(ce.Ctx, kind); err != nil {
 		ce.Log.Warn().Err(err).Msg("Failed to recreate feed portal after reset")
 	}
 }

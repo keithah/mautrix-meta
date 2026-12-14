@@ -49,8 +49,8 @@ thread_backfill:
   # Delay between fetching each batch of threads (to avoid rate limiting)
   batch_delay: 2s
 
-# Chronological feed mirror rooms (FB Home + FB group walls, no ads).
-# Read-only rooms; create them with `!fb feed home` / `!fb feed group <id>`
+# Feed mirror rooms (fb - followers recent, fb - for you, FB group walls; no ads).
+# Read-only rooms; create them with `!fb feed home` / `!fb feed foryou` / `!fb feed group <id>`
 # from the management room. Disabled unless enabled is true.
 feed:
   enabled: false

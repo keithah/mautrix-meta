@@ -28,8 +28,8 @@ var cmdFeed = &commands.FullHandler{
 	Aliases: []string{"feeds"},
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionChats,
-		Description: "Manage the chronological FB feed mirror rooms. Subcommands: `feed home`, `feed group <id>`, `feed groups`, `feed inbox <id|all>`, `feed space <id|all>`, `feed placement`, `feed status`, `feed toggle`.",
-		Args:        "[home|group|groups|inbox|space|placement|status|toggle] ...",
+		Description: "Manage the FB feed mirror rooms. Subcommands: `feed home` (followers recent), `feed foryou`, `feed group <id>`, `feed groups`, `feed inbox <id|all>`, `feed space <id|all>`, `feed placement`, `feed status`, `feed toggle`.",
+		Args:        "[home|foryou|group|groups|inbox|space|placement|status|toggle] ...",
 	},
 	RequiresLogin: true,
 }
@@ -46,6 +46,8 @@ func fnFeed(ce *commands.Event) {
 	switch sub {
 	case "home":
 		fnFeedHome(ce)
+	case "foryou":
+		fnFeedForYou(ce)
 	case "group":
 		fnFeedGroup(ce, rest)
 	case "groups":
@@ -61,7 +63,7 @@ func fnFeed(ce *commands.Event) {
 	case "placement":
 		fnFeedPlacementList(ce)
 	default:
-		ce.Reply("Usage: `!fb feed home`, `!fb feed group <group_id>` (or a group URL), `!fb feed groups`, `!fb feed inbox <id|all>` (room in main inbox), `!fb feed space <id|all>` (room out of inbox, in FB space only), `!fb feed placement`, `!fb feed status`, `!fb feed toggle`")
+		ce.Reply("Usage: `!fb feed home` (followers recent), `!fb feed foryou`, `!fb feed group <group_id>` (or a group URL), `!fb feed groups`, `!fb feed inbox <id|all>` (room in main inbox), `!fb feed space <id|all>` (room out of inbox, in FB space only), `!fb feed placement`, `!fb feed status`, `!fb feed toggle`")
 	}
 }
 
@@ -85,7 +87,11 @@ func feedClient(ce *commands.Event) *MetaClient {
 	return cli
 }
 
-func fnFeedHome(ce *commands.Event) {
+func fnFeedHome(ce *commands.Event) { fnFeedHomeKind(ce, metaid.FeedKindHome) }
+
+func fnFeedForYou(ce *commands.Event) { fnFeedHomeKind(ce, metaid.FeedKindForYou) }
+
+func fnFeedHomeKind(ce *commands.Event, kind string) {
 	cli := feedClient(ce)
 	if cli == nil {
 		ce.Reply("Not logged in")
@@ -95,17 +101,21 @@ func fnFeedHome(ce *commands.Event) {
 		ce.Reply("Feed mirroring is disabled (set `feed.enabled: true` in the config and restart)")
 		return
 	}
-	portal, meta, err := cli.ensureFeedPortal(ce.Ctx, metaid.FeedKindHome, "", "")
+	portal, meta, err := cli.ensureFeedPortal(ce.Ctx, kind, "", "")
+	label := "fb - followers recent"
+	if kind == metaid.FeedKindForYou {
+		label = "fb - for you"
+	}
 	if err != nil {
 		ce.Log.Err(err).Msg("Failed to ensure home feed portal")
-		ce.Reply(fmt.Sprintf("Failed to create FB Home feed room: %v", err))
+		ce.Reply(fmt.Sprintf("Failed to create %s feed room: %v", label, err))
 		return
 	}
 	room := portal.MXID
 	if room == "" {
 		room = "(room pending)"
 	}
-	ce.Reply(fmt.Sprintf("FB Home feed room: %s (last post %s, errors: %s)", room, meta.LastPostID, meta.LastError))
+	ce.Reply(fmt.Sprintf("%s feed room: %s (last post %s, errors: %s)", label, room, meta.LastPostID, meta.LastError))
 	go cli.pollFBFeedPortalLogged(ce.Ctx, portal, meta)
 }
 
@@ -500,7 +510,7 @@ func fnFeedPlacementList(ce *commands.Event) {
 		rows = append(rows, row{name: feedName(pm.Feed), gid: sub, where: where, src: src})
 	}
 	if len(rows) == 0 {
-		ce.Reply("No feed rooms yet — try `!fb feed home` or `!fb feed group <id>`")
+		ce.Reply("No feed rooms yet — try `!fb feed home`, `!fb feed foryou`, or `!fb feed group <id>`")
 		return
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })

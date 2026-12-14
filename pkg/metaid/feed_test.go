@@ -70,3 +70,26 @@ func TestScanStart(t *testing.T) {
 		t.Fatalf("nil metadata: got (%q,%q,%d)", cursor, key, ms)
 	}
 }
+
+func TestParseFeedPortalForYou(t *testing.T) {
+	if !IsFeedPortalID("feed/foryou") {
+		t.Fatal("feed/foryou must be a feed portal")
+	}
+	kind, sub, ok := ParseFeedPortal("feed/foryou")
+	if !ok || kind != FeedKindForYou || sub != "" {
+		t.Fatalf("ParseFeedPortal(feed/foryou) = (%q,%q,%v)", kind, sub, ok)
+	}
+	m := &FeedPortalMetadata{Kind: FeedKindForYou}
+	if !m.IsForYou() {
+		t.Fatal("foryou kind not recognised as For You")
+	}
+	m.RememberID("p1")
+	m.RememberID("p2")
+	m.RememberID("p1")
+	if !m.HasSeenID("p1") || !m.HasSeenID("p2") || m.HasSeenID("p3") {
+		t.Fatalf("seen window wrong: %v", m.SeenIDs)
+	}
+	if len(m.SeenIDs) != 2 || m.SeenIDs[0] != "p1" {
+		t.Fatalf("remember/dedupe order wrong: %v", m.SeenIDs)
+	}
+}

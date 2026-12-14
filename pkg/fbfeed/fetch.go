@@ -84,13 +84,28 @@ func (f *Fetcher) FetchGroupPage(ctx context.Context, groupID, cursor string, co
 	return parseFeedBody(body)
 }
 
-// FetchHomePage fetches one chronological home-feed page
-// (NEWSFEED + MOST_RECENT; the ranked TOP_STORIES variant is never used).
+// FetchHomePage fetches one chronological followers-recent home page
+// (NEWSFEED + MOST_RECENT).
 func (f *Fetcher) FetchHomePage(ctx context.Context, cursor string, count int) ([]Post, PageInfo, error) {
+	return f.FetchHomePageOrder(ctx, cursor, count, "MOST_RECENT")
+}
+
+// FetchForYouPage fetches one ranked For You home page
+// (NEWSFEED + TOP_STORIES). Callers must not apply chronological
+// watermark assumptions to the returned order.
+func (f *Fetcher) FetchForYouPage(ctx context.Context, cursor string, count int) ([]Post, PageInfo, error) {
+	return f.FetchHomePageOrder(ctx, cursor, count, "TOP_STORIES")
+}
+
+// FetchHomePageOrder fetches one NEWSFEED page with an explicit orderby.
+func (f *Fetcher) FetchHomePageOrder(ctx context.Context, cursor string, count int, orderby string) ([]Post, PageInfo, error) {
 	if count <= 0 {
 		count = 5
 	}
-	vars := homeFeedVars(cursor, count)
+	if orderby == "" {
+		orderby = "MOST_RECENT"
+	}
+	vars := homeFeedVarsOrder(cursor, count, orderby)
 	body, err := f.call(ctx, QueryHomeFeed, vars)
 	if err != nil {
 		return nil, PageInfo{}, fmt.Errorf("home feed fetch: %w", err)

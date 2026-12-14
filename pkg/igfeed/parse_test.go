@@ -304,3 +304,38 @@ func TestCarouselKeepsEveryChildMedia(t *testing.T) {
 		t.Errorf("carousel ids = %v, want 3", posts[0].CarouselIDs)
 	}
 }
+
+func TestParseTimelineForYouIncludesRecommendedButDropsAds(t *testing.T) {
+	body := []byte(`{"status":"ok","feed_items":[
+		{"media_or_ad":{"pk":1001,"code":"Followed1","media_type":1,"product_type":"feed","taken_at":1797200100,"caption":{"text":"followed"},"user":{"pk":42,"username":"followeduser"},"image_versions2":{"candidates":[{"url":"https://cdn.example/f.jpg","width":1080,"height":1080}]}}},
+		{"explore_story":{"source":"rec","media_or_ad":{"pk":1002,"code":"Recommended1","media_type":2,"product_type":"clips","taken_at":1797200200,"caption":{"text":"recommended"},"user":{"pk":43,"username":"recommendeduser"},"image_versions2":{"candidates":[{"url":"https://cdn.example/r.jpg","width":1080,"height":1080}]}}}},
+		{"explore_story":{"source":"adrec","media_or_ad":{"pk":1003,"code":"AdRec1","media_type":2,"product_type":"ad","ad_id":999,"taken_at":1797200300,"caption":{"text":"ad"},"user":{"pk":44,"username":"aduser"},"image_versions2":{"candidates":[{"url":"https://cdn.example/a.jpg","width":1080,"height":1080}]}}}},
+		{"media_or_ad":{"pk":1004,"code":"Ad1","media_type":2,"product_type":"ad","ad_id":111,"taken_at":1797200400,"caption":{"text":"ad2"},"user":{"pk":45,"username":"aduser2"},"image_versions2":{"candidates":[{"url":"https://cdn.example/a2.jpg","width":1080,"height":1080}]}}}
+	],"next_max_id":"n1","more_available":true}`)
+	posts, next, more, err := ParseTimelineForYou(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next != "n1" || !more {
+		t.Fatalf("pagination next=%q more=%v", next, more)
+	}
+	if len(posts) != 2 {
+		t.Fatalf("want followed + recommended, no ads; got %d: %+v", len(posts), posts)
+	}
+	if posts[0].ID != "1001" || posts[1].ID != "1002" {
+		t.Fatalf("wrong posts: %+v", posts)
+	}
+	for _, post := range posts {
+		if post.Sponsored {
+			t.Fatalf("ad leaked: %+v", post)
+		}
+	}
+	// Followers parser must still drop the recommended unit.
+	followers, _, _, err := ParseTimeline(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(followers) != 1 || followers[0].ID != "1001" {
+		t.Fatalf("followers parse wrong: %+v", followers)
+	}
+}

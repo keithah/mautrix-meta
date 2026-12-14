@@ -32,6 +32,9 @@ type TimelineOptions struct {
 	PaginationSource string
 	// Variant is sent as the `variant` form field (probe variant).
 	Variant string
+	// ForYou selects the ranked For You timeline parser (followed media
+	// plus recommended explore_story media; ads still filtered).
+	ForYou bool
 	// SeenPosts marks media ids as seen (comma-joined media pk_owner form).
 	SeenPosts string
 	// LatestStoryPK is forwarded as latest_story_pk when set.
@@ -131,6 +134,9 @@ func (c *Client) FetchTimelinePage(ctx context.Context, opts TimelineOptions) ([
 	body, err := c.makeNativeTimelineRequest(ctx, &payload, opts.PaginationSource)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("fetch timeline page: %w", err)
+	}
+	if opts.ForYou {
+		return igfeed.ParseTimelineForYou(body)
 	}
 	return igfeed.ParseTimeline(body)
 }

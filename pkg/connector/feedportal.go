@@ -59,8 +59,10 @@ func feedName(meta *metaid.FeedPortalMetadata) string {
 			return "FB Group: " + meta.GroupName
 		}
 		return "FB Group " + meta.GroupID
+	case metaid.FeedKindForYou:
+		return "fb - for you"
 	default:
-		return "FB Home"
+		return "fb - followers recent"
 	}
 }
 
@@ -68,8 +70,10 @@ func feedTopic(meta *metaid.FeedPortalMetadata) string {
 	switch meta.Kind {
 	case metaid.FeedKindGroup:
 		return "Chronological Facebook group wall (no ads). Read-only feed room."
+	case metaid.FeedKindForYou:
+		return "Ranked Facebook For You feed (no ads). Read-only feed room."
 	default:
-		return "Chronological Facebook home feed (most recent, no ads). Read-only feed room."
+		return "Chronological Facebook followers recent feed (most recent, no ads). Read-only feed room."
 	}
 }
 
@@ -80,9 +84,9 @@ func (m *MetaClient) feedGroupInInbox(meta *metaid.FeedPortalMetadata) bool {
 		return false
 	}
 	switch meta.PlacementOverride {
-	case "inbox":
+	case metaid.PlacementInbox:
 		return true
-	case "space":
+	case metaid.PlacementSpace:
 		return false
 	}
 	return m.Main.Config.Feed.GroupInInbox(meta.GroupID)

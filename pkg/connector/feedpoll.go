@@ -26,7 +26,7 @@ import (
 // feed/home keeps the bare post id; group portals are scoped so the same
 // post mirrored in two rooms does not collide ((portal, message) dedupe).
 func fbPostMessageID(portalID networkid.PortalID, postID string) networkid.MessageID {
-	if portalID == "feed/home" || portalID == "" {
+	if portalID == "feed/home" || portalID == "feed/foryou" || portalID == "" {
 		return networkid.MessageID(postID)
 	}
 	return networkid.MessageID(string(portalID) + "/" + postID)
@@ -312,7 +312,7 @@ func (m *MetaClient) deliverFBPost(ctx context.Context, portal *bridgev2.Portal,
 	// Comments (best-effort at poll time; failures degrade to a later
 	// backfill rather than failing the post).
 	loc := "GROUP_PERMALINK"
-	if meta.Kind == metaid.FeedKindHome {
+	if meta.Kind == metaid.FeedKindHome || meta.Kind == metaid.FeedKindForYou {
 		loc = "NEWSFEED_PERMALINK"
 	}
 	commentsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -445,6 +445,8 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		var err error
 		if meta.Kind == metaid.FeedKindGroup {
 			posts, pi, err = fetcher.FetchGroupPage(ctx, meta.GroupID, cursor, 3)
+		} else if meta.IsForYou() {
+			posts, pi, err = fetcher.FetchForYouPage(ctx, cursor, 5)
 		} else {
 			posts, pi, err = fetcher.FetchHomePage(ctx, cursor, 5)
 		}
@@ -454,13 +456,18 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 		items := make([]feedcore.Item, 0, len(posts))
 		for _, post := range posts {
 			if meta.Kind == metaid.FeedKindHome && post.GroupID != "" {
-				// Group posts live in their own group rooms, never Home.
+				// Group posts live in their own group rooms, never the
+				// followers-recent home room. For You may surface a
+				// group post as a recommendation, so it is kept there.
 				continue
 			}
 			items = append(items, feedcore.Item{Key: post.PostID, CreatedAt: post.CreationTime})
 			postsByKey[post.PostID] = post
 		}
 		return feedcore.Page{Items: items, EndCursor: pi.EndCursor, HasNext: pi.HasNextPage}, nil
+	}
+	if meta.IsForYou() {
+		return m.pollFBForYouPortal(ctx, portal, meta, fetcher, fetch, postsByKey)
 	}
 	startCursor, floorKey, floorMS := meta.ScanStart()
 	var wmTime time.Time
@@ -563,6 +570,50 @@ func (m *MetaClient) pollFBFeedPortal(ctx context.Context, portal *bridgev2.Port
 	}
 	if err := portal.Save(ctx); err != nil {
 		return fmt.Errorf("save catch-up state: %w", err)
+	}
+	return nil
+}
+
+// pollFBForYouPortal polls the ranked FB For You portal. Ranked pages are
+// not chronological, so delivery is deduped by the bounded SeenIDs window
+// rather than the timestamp watermark; each cycle fetches the head page
+// once and delivers only posts not seen before, in ranked order.
+func (m *MetaClient) pollFBForYouPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata, fetcher *fbfeed.Fetcher, fetch func(string) (feedcore.Page, error), postsByKey map[string]fbfeed.Post) error {
+	res := feedcore.CollectRanked(fetch, 1)
+	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("collected", len(res.Collected)).Str("reason", res.Reason.String()).Str("newest", res.NewestKey).Msg("FB For You feed poll collected")
+	if res.Reason == feedcore.StopError {
+		meta.LastError = fmt.Sprintf("feed fetch failed: %v", res.Err)
+		_ = portal.Save(ctx)
+		return nil
+	}
+	meta.LastError = ""
+	meta.LastPolledMS = time.Now().UnixMilli()
+	_, _, _, derr := feedcore.DeliverAll(res.Collected, func(it feedcore.Item) error {
+		if meta.HasSeenID(it.Key) {
+			return nil
+		}
+		post, ok := postsByKey[it.Key]
+		if !ok {
+			return fmt.Errorf("post %s missing from ranked page", it.Key)
+		}
+		if err := m.deliverFBPost(ctx, portal, fetcher, meta, post); err != nil {
+			return err
+		}
+		meta.RememberID(it.Key)
+		if ms := it.CreatedAt.UnixMilli(); ms > meta.LastPostTimeMS {
+			meta.LastPostID = it.Key
+			meta.LastPostTimeMS = ms
+		}
+		if err := portal.Save(ctx); err != nil {
+			return fmt.Errorf("save seen window after %s: %w", it.Key, err)
+		}
+		return nil
+	})
+	if derr != nil {
+		m.UserLogin.Log.Warn().Err(derr).Msg("FB For You feed delivery partially failed")
+	}
+	if err := portal.Save(ctx); err != nil {
+		return fmt.Errorf("save For You feed state: %w", err)
 	}
 	return nil
 }
