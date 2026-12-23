@@ -245,6 +245,10 @@ func loginWithCookies(
 	}
 
 	backgroundCtx := ul.Log.WithContext(conn.Bridge.BackgroundCtx)
+	// This path connects with connectWithMailbox instead of Connect, so
+	// start the feed poller explicitly or feeds stay silent after a
+	// relogin.
+	igClient.startIGFeedPolling(backgroundCtx)
 	ul.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 	go func() {
 		igClient.connectWithMailbox(backgroundCtx, backgroundCtx, user, mailbox)

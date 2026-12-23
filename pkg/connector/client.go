@@ -263,23 +263,34 @@ func (m *MetaClient) persistCookiesThrottled() {
 	m.lastCookieSession = session
 }
 
-func (m *MetaClient) Connect(ctx context.Context) {
-	if m.Main.Config.Feed.Enabled && m.feedPollerStarted.CompareAndSwap(false, true) {
-		// Register the poller cancel synchronously, before anything
-		// that can block: a Disconnect racing startup must always
-		// find it (otherwise the poller outlives the disconnect).
-		// This is the ONLY poller context: startFeedPoller must not
-		// detach it again, or Disconnect's cancel would not reach it.
-		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		done := make(chan struct{})
-		m.feedPollerCancel.Store(&cancel)
-		m.feedPollerCtx.Store(&runCtx)
-		m.feedPollerDone.Store(&done)
-		// Build the HTTP client first: the poller's first cycle runs
-		// immediately and must not race client initialization.
-		m.ensureMessagixClient()
-		m.startFeedPoller(runCtx)
+// startFeedPolling starts the per-login feed poller if it isn't already
+// running. Connect calls it on normal start/reconnect, and the relogin
+// completion path (loginWithCookies) calls it too: that path connects
+// the new client with connectWithTable directly instead of going
+// through Connect, so without this the feeds silently stop after a
+// relogin until the container restarts.
+func (m *MetaClient) startFeedPolling(ctx context.Context) {
+	if !m.Main.Config.Feed.Enabled || !m.feedPollerStarted.CompareAndSwap(false, true) {
+		return
 	}
+	// Register the poller cancel synchronously, before anything that
+	// can block: a Disconnect racing startup must always find it
+	// (otherwise the poller outlives the disconnect). This is the ONLY
+	// poller context: startFeedPoller must not detach it again, or
+	// Disconnect's cancel would not reach it.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	m.feedPollerCancel.Store(&cancel)
+	m.feedPollerCtx.Store(&runCtx)
+	m.feedPollerDone.Store(&done)
+	// Build the HTTP client first: the poller's first cycle runs
+	// immediately and must not race client initialization.
+	m.ensureMessagixClient()
+	m.startFeedPoller(runCtx)
+}
+
+func (m *MetaClient) Connect(ctx context.Context) {
+	m.startFeedPolling(ctx)
 	if !m.connectLock.TryLock() {
 		zerolog.Ctx(ctx).Error().Msg("Connect called multiple times in parallel")
 		return

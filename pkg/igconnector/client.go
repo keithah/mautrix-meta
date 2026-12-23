@@ -140,6 +140,25 @@ func (ic *IGClient) ensureIGClient() {
 	}
 }
 
+// startIGFeedPolling starts the IG feed poller if it isn't already
+// running. Called from Connect and from the relogin completion path,
+// which connects with connectWithMailbox directly instead of Connect.
+func (ic *IGClient) startIGFeedPolling(ctx context.Context) {
+	if !ic.Main.Config.Feed.Enabled || !ic.feedPollerStarted.CompareAndSwap(false, true) {
+		return
+	}
+	// Create the poller run context synchronously (same contract as
+	// FB): Disconnect must always find the cancel, and
+	// startIGFeedPoller must use this exact context.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	ic.feedPollerCancel.Store(&cancel)
+	ic.feedPollerCtx.Store(&runCtx)
+	ic.feedPollerDone.Store(&done)
+	ic.ensureIGClient()
+	ic.startIGFeedPoller(runCtx)
+}
+
 func (ic *IGClient) Connect(ctx context.Context) {
 	if ic.LoginMeta.Platform != types.Instagram {
 		ic.permanentErrored.Store(true)
@@ -151,17 +170,7 @@ func (ic *IGClient) Connect(ctx context.Context) {
 	defer cancel()
 	ic.stopConnectAttempt.Store(&cancel)
 	ic.ensureIGClient()
-	if ic.Main.Config.Feed.Enabled && ic.feedPollerStarted.CompareAndSwap(false, true) {
-		// Create the poller run context synchronously (same contract
-		// as FB): Disconnect must always find the cancel, and
-		// startIGFeedPoller must use this exact context.
-		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		done := make(chan struct{})
-		ic.feedPollerCancel.Store(&cancel)
-		ic.feedPollerCtx.Store(&runCtx)
-		ic.feedPollerDone.Store(&done)
-		ic.startIGFeedPoller(runCtx)
-	}
+	ic.startIGFeedPolling(ctx)
 	seqID, seqTS, err := ic.Main.DB.GetIGSeqID(ctx, ic.UserLogin.ID)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get seq ID")

@@ -277,8 +277,16 @@ func loginWithCookies(
 	client.SetEventHandler(metaClient.handleMetaEvent)
 	metaClient.lastFullReconnect = time.Time{}
 	metaClient.Client = client
+	// LoadMessagesPage already ran during the login step; mark it so
+	// the feed poller does not wait for a connect-path load that will
+	// not run here.
+	metaClient.loadMessagesDone.Store(true)
 
 	backgroundCtx := ul.Log.WithContext(conn.Bridge.BackgroundCtx)
+	// This path connects with connectWithTable instead of Connect, so
+	// start the feed poller explicitly or feeds stay silent after a
+	// relogin.
+	metaClient.startFeedPolling(backgroundCtx)
 	ul.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 	go metaClient.connectWithTable(backgroundCtx, tbl, user)
 	return &bridgev2.LoginStep{
