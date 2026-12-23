@@ -269,7 +269,7 @@ func (m *MetaClient) persistCookiesThrottled() {
 // the new client with connectWithTable directly instead of going
 // through Connect, so without this the feeds silently stop after a
 // relogin until the container restarts.
-func (m *MetaClient) startFeedPolling(ctx context.Context) {
+func (m *MetaClient) startFeedPolling(ctx context.Context, pollNow bool) {
 	if !m.Main.Config.Feed.Enabled || !m.feedPollerStarted.CompareAndSwap(false, true) {
 		return
 	}
@@ -286,11 +286,11 @@ func (m *MetaClient) startFeedPolling(ctx context.Context) {
 	// Build the HTTP client first: the poller's first cycle runs
 	// immediately and must not race client initialization.
 	m.ensureMessagixClient()
-	m.startFeedPoller(runCtx)
+	m.startFeedPoller(runCtx, pollNow)
 }
 
 func (m *MetaClient) Connect(ctx context.Context) {
-	m.startFeedPolling(ctx)
+	m.startFeedPolling(ctx, true)
 	if !m.connectLock.TryLock() {
 		zerolog.Ctx(ctx).Error().Msg("Connect called multiple times in parallel")
 		return

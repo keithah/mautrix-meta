@@ -745,7 +745,7 @@ func (ic *IGClient) pollIGFeedPortalLogged(ctx context.Context, portal *bridgev2
 }
 
 // startIGFeedPoller runs the per-login ticker.
-func (ic *IGClient) startIGFeedPoller(ctx context.Context) {
+func (ic *IGClient) startIGFeedPoller(ctx context.Context, pollNow bool) {
 	if !ic.Main.Config.Feed.Enabled {
 		return
 	}
@@ -768,8 +768,11 @@ func (ic *IGClient) startIGFeedPoller(ctx context.Context) {
 			}
 		}
 		// First poll immediately so a fresh deploy/room shows content
-		// without waiting a full interval.
-		ic.pollAllIGFeedPortals(runCtx)
+		// without waiting a full interval (not after a relogin: let
+		// the fresh session settle first).
+		if pollNow {
+			ic.pollAllIGFeedPortals(runCtx)
+		}
 		interval := ic.Main.Config.Feed.Interval()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()

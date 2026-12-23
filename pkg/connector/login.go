@@ -285,8 +285,11 @@ func loginWithCookies(
 	backgroundCtx := ul.Log.WithContext(conn.Bridge.BackgroundCtx)
 	// This path connects with connectWithTable instead of Connect, so
 	// start the feed poller explicitly or feeds stay silent after a
-	// relogin.
-	metaClient.startFeedPolling(backgroundCtx)
+	// relogin. Do not poll immediately: a cold-start sweep milliseconds
+	// after a fresh login had Facebook kill the session mid-poll, so
+	// let the login settle for one interval first (steady-state pace
+	// is what ran for days).
+	metaClient.startFeedPolling(backgroundCtx, false)
 	ul.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 	go metaClient.connectWithTable(backgroundCtx, tbl, user)
 	return &bridgev2.LoginStep{

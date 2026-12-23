@@ -143,7 +143,7 @@ func (ic *IGClient) ensureIGClient() {
 // startIGFeedPolling starts the IG feed poller if it isn't already
 // running. Called from Connect and from the relogin completion path,
 // which connects with connectWithMailbox directly instead of Connect.
-func (ic *IGClient) startIGFeedPolling(ctx context.Context) {
+func (ic *IGClient) startIGFeedPolling(ctx context.Context, pollNow bool) {
 	if !ic.Main.Config.Feed.Enabled || !ic.feedPollerStarted.CompareAndSwap(false, true) {
 		return
 	}
@@ -156,7 +156,7 @@ func (ic *IGClient) startIGFeedPolling(ctx context.Context) {
 	ic.feedPollerCtx.Store(&runCtx)
 	ic.feedPollerDone.Store(&done)
 	ic.ensureIGClient()
-	ic.startIGFeedPoller(runCtx)
+	ic.startIGFeedPoller(runCtx, pollNow)
 }
 
 func (ic *IGClient) Connect(ctx context.Context) {
@@ -170,7 +170,7 @@ func (ic *IGClient) Connect(ctx context.Context) {
 	defer cancel()
 	ic.stopConnectAttempt.Store(&cancel)
 	ic.ensureIGClient()
-	ic.startIGFeedPolling(ctx)
+	ic.startIGFeedPolling(ctx, true)
 	seqID, seqTS, err := ic.Main.DB.GetIGSeqID(ctx, ic.UserLogin.ID)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get seq ID")

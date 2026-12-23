@@ -650,7 +650,7 @@ func (m *MetaClient) pollFBFeedPortalLogged(ctx context.Context, portal *bridgev
 }
 
 // startFeedPoller runs the per-login ticker over all existing feed portals.
-func (m *MetaClient) startFeedPoller(ctx context.Context) {
+func (m *MetaClient) startFeedPoller(ctx context.Context, pollNow bool) {
 	if !m.Main.Config.Feed.Enabled {
 		return
 	}
@@ -685,7 +685,9 @@ func (m *MetaClient) startFeedPoller(ctx context.Context) {
 				m.UserLogin.Log.Warn().Err(err).Str("kind", kind).Msg("auto-create feed room failed (manual command still works)")
 			}
 		}
-		m.pollAllFeedPortals(runCtx)
+		if pollNow {
+			m.pollAllFeedPortals(runCtx)
+		}
 		interval := m.Main.Config.Feed.Interval()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
