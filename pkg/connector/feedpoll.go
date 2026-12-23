@@ -772,6 +772,74 @@ func (m *MetaClient) pollFBForYouPortal(ctx context.Context, portal *bridgev2.Po
 // SeenIDs window rather than a timestamp watermark. Stories are
 // delivered as-is (no comment threads: tray stories do not expose the
 // post comment surface this bridge mirrors).
+// groupFBStoryPosts stacks unseen story items by author, preserving
+// first-appearance (tray) order, so each person's set becomes one
+// message. Anonymous items (no author) stay one per message.
+func groupFBStoryPosts(posts []fbfeed.Post, seen func(string) bool) [][]fbfeed.Post {
+	var out [][]fbfeed.Post
+	idx := map[string]int{}
+	for _, post := range posts {
+		if seen != nil && seen(post.PostID) || !post.Deliverable() {
+			continue
+		}
+		key := post.AuthorID
+		if key == "" {
+			key = "post:" + post.PostID
+		}
+		if i, ok := idx[key]; ok {
+			out[i] = append(out[i], post)
+			continue
+		}
+		idx[key] = len(out)
+		out = append(out, []fbfeed.Post{post})
+	}
+	return out
+}
+
+// deliverFBStoryGroup queues all of one author's unseen story items as
+// ONE message with a part per photo/video (album-style stack), so a
+// person's story set reads as one card instead of many messages.
+// Message id anchors on the first post's id (stable: unseen-only).
+func (m *MetaClient) deliverFBStoryGroup(ctx context.Context, portal *bridgev2.Portal, posts []fbfeed.Post) (confirmed bool, msgID networkid.MessageID, err error) {
+	if len(posts) == 0 {
+		return false, "", nil
+	}
+	first := posts[0]
+	m.primeFBFeedGhost(ctx, first.AuthorID, first.AuthorName, first.AuthorAvatarURL)
+	msgID = fbPostMessageID(portal.ID, first.PostID)
+	sender := m.makeEventSender(parseFBID(first.AuthorID))
+	var parts []*bridgev2.ConvertedMessagePart
+	for i, post := range posts {
+		conv := m.convertFBFeedPost(ctx, portal, sender, post)
+		for _, part := range conv.Parts {
+			// Prefix part ids per post: every converted post starts
+			// at "text"/"media-0", which would collide inside one
+			// message and drop parts under the DB UNIQUE constraint.
+			part.ID = networkid.PartID(fmt.Sprintf("s%d-%s", i, part.ID))
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return false, msgID, nil
+	}
+	converted := &bridgev2.ConvertedMessage{Parts: parts}
+	res := m.UserLogin.QueueRemoteEvent(&simplevent.PreConvertedMessage{
+		EventMeta: simplevent.EventMeta{
+			Type:        bridgev2.RemoteEventMessage,
+			PortalKey:   portal.PortalKey,
+			Sender:      sender,
+			Timestamp:   first.CreationTime,
+			StreamOrder: first.CreationTime.UnixMilli(),
+		},
+		ID:   msgID,
+		Data: converted,
+	})
+	if !res.Success {
+		return false, msgID, fmt.Errorf("queue story group %s: %s", first.PostID, res.Error)
+	}
+	return m.waitForFBDelivery(ctx, portal, msgID, len(converted.Parts)), msgID, nil
+}
+
 func (m *MetaClient) pollFBStoriesPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata, fetcher *fbfeed.Fetcher) error {
 	posts, failedBuckets, err := fetcher.FetchStories(ctx, 12, 12)
 	if err == nil && failedBuckets > 0 {
@@ -784,39 +852,30 @@ func (m *MetaClient) pollFBStoriesPortal(ctx context.Context, portal *bridgev2.P
 	}
 	meta.LastError = ""
 	meta.LastPolledMS = time.Now().UnixMilli()
+	// Stack each author's story items into ONE message (multi-part
+	// album-style) instead of one message per photo/video: a story
+	// bucket is meant to be viewed as a set, and separate messages
+	// mean endless scrolling. Group by author in first-appearance
+	// (tray) order.
+	groups := groupFBStoryPosts(posts, meta.HasSeenID)
 	delivered := 0
-	for _, post := range posts {
-		if meta.HasSeenID(post.PostID) {
+	for _, group := range groups {
+		confirmed, msgID, err := m.deliverFBStoryGroup(ctx, portal, group)
+		if err != nil {
+			meta.LastError = fmt.Sprintf("story delivery failed: %v", err)
 			continue
 		}
-		m.primeFBFeedGhost(ctx, post.AuthorID, post.AuthorName, post.AuthorAvatarURL)
-		msgID := fbPostMessageID(portal.ID, post.PostID)
-		sender := m.makeEventSender(parseFBID(post.AuthorID))
-		converted := m.convertFBFeedPost(ctx, portal, sender, post)
-		res := m.UserLogin.QueueRemoteEvent(&simplevent.PreConvertedMessage{
-			EventMeta: simplevent.EventMeta{
-				Type:        bridgev2.RemoteEventMessage,
-				PortalKey:   portal.PortalKey,
-				Sender:      sender,
-				Timestamp:   post.CreationTime,
-				StreamOrder: post.CreationTime.UnixMilli(),
-			},
-			ID:   msgID,
-			Data: converted,
-		})
-		if !res.Success {
-			meta.LastError = fmt.Sprintf("queue story %s: %s", post.PostID, res.Error)
-			continue
-		}
-		if !m.waitForFBDelivery(ctx, portal, msgID, len(converted.Parts)) {
+		if !confirmed {
 			// Unconfirmed: leave eligible for the next poll instead
 			// of recording it seen and dropping it for good.
 			continue
 		}
-		meta.RememberID(post.PostID)
-		delivered++
+		for _, post := range group {
+			meta.RememberID(post.PostID)
+			delivered++
+		}
 		if err := portal.Save(ctx); err != nil {
-			return fmt.Errorf("save stories seen window after %s: %w", post.PostID, err)
+			return fmt.Errorf("save stories seen window after %s: %w", msgID, err)
 		}
 	}
 	m.UserLogin.Log.Debug().Str("portal", string(portal.ID)).Int("delivered", delivered).Int("tray", len(posts)).Msg("FB stories poll done")

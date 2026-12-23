@@ -1042,6 +1042,75 @@ func fnIGFeedToggle(ce *commands.Event) {
 // ranked and items expire, so delivery is deduped by the bounded
 // SeenIDs window: each cycle reads the tray, fetches its reels, and
 // delivers only unseen story items in tray order.
+// groupIGStoryPosts stacks unseen story items by author, preserving
+// first-appearance order, so each person's set becomes one message.
+// Anonymous items (no author) stay one per message.
+func groupIGStoryPosts(posts []igfeed.Post, seen func(string) bool) [][]igfeed.Post {
+	var out [][]igfeed.Post
+	idx := map[string]int{}
+	for _, post := range posts {
+		if seen != nil && seen(post.ID) || !post.Deliverable() {
+			continue
+		}
+		key := post.AuthorID
+		if key == "" {
+			key = "post:" + post.ID
+		}
+		if i, ok := idx[key]; ok {
+			out[i] = append(out[i], post)
+			continue
+		}
+		idx[key] = len(out)
+		out = append(out, []igfeed.Post{post})
+	}
+	return out
+}
+
+// deliverIGStoryGroup queues all of one author's unseen story items as
+// ONE message with a part per photo/video (album-style stack), so a
+// person's story set reads as one card instead of many messages.
+// Message id anchors on the first post's id (stable: unseen-only).
+func (ic *IGClient) deliverIGStoryGroup(ctx context.Context, portal *bridgev2.Portal, posts []igfeed.Post) (bool, error) {
+	if len(posts) == 0 {
+		return false, nil
+	}
+	first := posts[0]
+	ic.primeFeedGhost(ctx, parseIGID(first.AuthorID), first.AuthorName, first.AuthorAvatarURL)
+	portalKey := portal.PortalKey
+	msgID := igFeedMessageID(portal.ID, first.ID)
+	sender := bridgev2.EventSender{Sender: metaid.MakeIGUserID(parseIGID(first.AuthorID))}
+	var parts []*bridgev2.ConvertedMessagePart
+	for i, post := range posts {
+		conv := ic.convertIGFeedPost(ctx, portal, ic.Main.Bridge.Bot, post)
+		for _, part := range conv.Parts {
+			// Prefix part ids per post: every converted post starts
+			// at "text"/"media-0", which would collide inside one
+			// message and drop parts under the DB UNIQUE constraint.
+			part.ID = networkid.PartID(fmt.Sprintf("s%d-%s", i, part.ID))
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return false, nil
+	}
+	evt := &simplevent.PreConvertedMessage{
+		EventMeta: simplevent.EventMeta{
+			Type:        bridgev2.RemoteEventMessage,
+			PortalKey:   portalKey,
+			Sender:      sender,
+			Timestamp:   first.CreatedAt,
+			StreamOrder: first.CreatedAt.UnixMilli(),
+		},
+		ID:   msgID,
+		Data: &bridgev2.ConvertedMessage{Parts: parts},
+	}
+	res := ic.UserLogin.QueueRemoteEvent(evt)
+	if !res.Success {
+		return false, fmt.Errorf("queue story group %s: %s", first.ID, res.Error)
+	}
+	return ic.waitForIGDelivery(ctx, portal, msgID, len(parts)), nil
+}
+
 func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Portal, meta *metaid.FeedPortalMetadata) error {
 	cli := ic.Client
 	if cli == nil || !cli.HasNativeSession() {
@@ -1068,12 +1137,15 @@ func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Po
 		return nil
 	}
 	meta.LastError = ""
+	// Stack each author's story items into ONE message (multi-part
+	// album-style) rather than a stream of separate messages: a
+	// person's story set is meant to be viewed together, and one by
+	// one means endless scrolling. Group by author, keeping first
+	// appearance (tray/ranked) order.
+	groups := groupIGStoryPosts(posts, meta.HasSeenID)
 	delivered := 0
-	for _, post := range posts {
-		if meta.HasSeenID(post.ID) || !post.Deliverable() {
-			continue
-		}
-		confirmed, err := ic.deliverIGPost(ctx, cli, portal, post, false)
+	for _, group := range groups {
+		confirmed, err := ic.deliverIGStoryGroup(ctx, portal, group)
 		if err != nil {
 			meta.LastError = fmt.Sprintf("story delivery failed: %v", err)
 			continue
@@ -1081,10 +1153,12 @@ func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Po
 		if !confirmed {
 			continue
 		}
-		meta.RememberID(post.ID)
-		delivered++
+		for _, post := range group {
+			meta.RememberID(post.ID)
+			delivered++
+		}
 		if err := portal.Save(ctx); err != nil {
-			return fmt.Errorf("save stories seen window after %s: %w", post.ID, err)
+			return fmt.Errorf("save stories seen window after group: %w", err)
 		}
 	}
 	meta.LastPolledMS = time.Now().UnixMilli()
