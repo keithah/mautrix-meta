@@ -1048,6 +1048,43 @@ func fnIGFeedToggle(ce *commands.Event) {
 // groupIGStoryPosts stacks unseen story items by author, preserving
 // first-appearance order, so each person's set becomes one message.
 // Anonymous items (no author) stay one per message.
+// igStoriesSettleDelay is how long a new story batch waits before
+// delivery so frames posted moments apart by the same author land in
+// one stacked message instead of separate messages.
+const igStoriesSettleDelay = 2 * time.Minute
+
+// mergeIGStoryPosts appends unseen-by-ID posts from later fetches to the
+// original list, preserving first-fetch order so a stack's anchor id
+// (its first post) stays stable across the settle window.
+func mergeIGStoryPosts(first, later []igfeed.Post) []igfeed.Post {
+	seen := make(map[string]bool, len(first))
+	for _, p := range first {
+		seen[p.ID] = true
+	}
+	out := append([]igfeed.Post(nil), first...)
+	for _, p := range later {
+		if seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+// waitIGStoriesSettle blocks for the settle window, returning false if
+// the poll context is cancelled first (disconnect must not hang on it).
+func waitIGStoriesSettle(ctx context.Context) bool {
+	t := time.NewTimer(igStoriesSettleDelay)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 func groupIGStoryPosts(posts []igfeed.Post, seen func(string) bool) [][]igfeed.Post {
 	var out [][]igfeed.Post
 	idx := map[string]int{}
@@ -1119,23 +1156,28 @@ func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Po
 	if cli == nil || !cli.HasNativeSession() {
 		return nil
 	}
-	reelIDs, err := cli.FetchReelsTrayReelIDs(ctx)
-	if err != nil {
-		meta.LastError = fmt.Sprintf("stories tray fetch failed: %v", err)
-		_ = portal.Save(ctx)
-		return nil
-	}
 	// reels_media rejects oversized batches (HTTP 400 with the full
 	// ~120-id tray; the probe's 6-id request worked). Tray order is
 	// ranked and stories expire in 24h, so fetch a bounded head
 	// slice per cycle instead of the whole tray.
 	const maxReelsPerPoll = 12
-	if len(reelIDs) > maxReelsPerPoll {
-		reelIDs = reelIDs[:maxReelsPerPoll]
+	fetchTray := func() ([]igfeed.Post, error) {
+		reelIDs, err := cli.FetchReelsTrayReelIDs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("stories tray fetch failed: %w", err)
+		}
+		if len(reelIDs) > maxReelsPerPoll {
+			reelIDs = reelIDs[:maxReelsPerPoll]
+		}
+		posts, err := cli.FetchReelMedia(ctx, reelIDs)
+		if err != nil {
+			return nil, fmt.Errorf("stories media fetch failed: %w", err)
+		}
+		return posts, nil
 	}
-	posts, err := cli.FetchReelMedia(ctx, reelIDs)
+	posts, err := fetchTray()
 	if err != nil {
-		meta.LastError = fmt.Sprintf("stories media fetch failed: %v", err)
+		meta.LastError = err.Error()
 		_ = portal.Save(ctx)
 		return nil
 	}
@@ -1146,6 +1188,20 @@ func (ic *IGClient) pollIGStoriesPortal(ctx context.Context, portal *bridgev2.Po
 	// one means endless scrolling. Group by author, keeping first
 	// appearance (tray/ranked) order.
 	groups := groupIGStoryPosts(posts, meta.HasSeenID)
+	if len(groups) > 0 {
+		// Give frames posted moments apart a chance to join the same
+		// stack: hold delivery for the settle window, then re-read the
+		// tray once and fold any new frames into the author's group.
+		if !waitIGStoriesSettle(ctx) {
+			return nil
+		}
+		if later, err := fetchTray(); err != nil {
+			ic.UserLogin.Log.Warn().Err(err).Str("portal", string(portal.ID)).Msg("IG stories settle refetch failed; delivering first batch")
+		} else {
+			posts = mergeIGStoryPosts(posts, later)
+			groups = groupIGStoryPosts(posts, meta.HasSeenID)
+		}
+	}
 	delivered := 0
 	for _, group := range groups {
 		confirmed, err := ic.deliverIGStoryGroup(ctx, portal, group)

@@ -49,3 +49,26 @@ func TestGroupIGStoryPostsSkipsUndeliverable(t *testing.T) {
 		t.Fatalf("want only deliverable post, got %+v", groups)
 	}
 }
+
+func TestMergeIGStoryPosts(t *testing.T) {
+	now := time.Now()
+	post := func(id, author string, ts time.Time) igfeed.Post {
+		return igfeed.Post{ID: id, AuthorID: author, CreatedAt: ts}
+	}
+	first := []igfeed.Post{post("a1", "10", now), post("b1", "20", now.Add(time.Second))}
+	later := []igfeed.Post{post("a1", "10", now), post("a2", "10", now.Add(2*time.Second)), post("b2", "20", now.Add(3*time.Second))}
+	merged := mergeIGStoryPosts(first, later)
+	if len(merged) != 4 {
+		t.Fatalf("merged len = %d, want 4", len(merged))
+	}
+	want := []string{"a1", "b1", "a2", "b2"}
+	for i, id := range want {
+		if merged[i].ID != id {
+			t.Fatalf("merged[%d] = %s, want %s", i, merged[i].ID, id)
+		}
+	}
+	groups := groupIGStoryPosts(merged, nil)
+	if len(groups) != 2 || len(groups[0]) != 2 || groups[0][0].ID != "a1" || groups[1][0].ID != "b1" {
+		t.Fatalf("unexpected groups after merge: %v", groups)
+	}
+}
