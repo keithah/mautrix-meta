@@ -3,6 +3,8 @@ package connector
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -749,6 +751,59 @@ func (r *FBChatResync) GetSender() bridgev2.EventSender {
 	return bridgev2.EventSender{}
 }
 
+func (r *FBChatResync) getThreadType() table.ThreadType {
+	if r.Raw != nil {
+		return r.Raw.ThreadType
+	} else if r.Update != nil {
+		return r.Update.ThreadType
+	}
+	return table.UNKNOWN_THREAD_TYPE
+}
+
+// fillGroupThreadName names Messenger group threads (type 2) whose
+// thread name is empty from the other participants' display names.
+// Facebook syncs group DMs without a thread name, so without this the
+// Matrix room is created unnamed and cannot be found in Beeper.
+func (r *FBChatResync) fillGroupThreadName(ctx context.Context) {
+	if r.Info == nil || r.Info.Members == nil {
+		return
+	}
+	if r.getThreadType() != table.GROUP_THREAD {
+		return
+	}
+	if r.Info.Name != nil && *r.Info.Name != "" {
+		return
+	}
+	self := networkid.UserID(r.m.UserLogin.ID)
+	var names []string
+	for uid := range r.Info.Members.MemberMap {
+		if uid == "" || uid == self {
+			continue
+		}
+		ghost, err := r.m.Main.Bridge.DB.Ghost.GetByID(ctx, uid)
+		if err != nil || ghost == nil || ghost.Name == "" {
+			continue
+		}
+		names = append(names, ghost.Name)
+	}
+	if len(names) == 0 {
+		return
+	}
+	r.Info.Name = ptr.Ptr(formatGroupThreadName(names))
+}
+
+// formatGroupThreadName joins participant display names into a room
+// name: sorted for stable naming, capped so large groups stay short.
+func formatGroupThreadName(names []string) string {
+	sort.Strings(names)
+	const maxNames = 5
+	name := strings.Join(names, ", ")
+	if len(names) > maxNames {
+		name = strings.Join(names[:maxNames], ", ") + fmt.Sprintf(" +%d", len(names)-maxNames)
+	}
+	return name
+}
+
 func (r *FBChatResync) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
 	if r.Info == nil {
 		return nil, nil
@@ -777,6 +832,7 @@ func (r *FBChatResync) GetChatInfo(ctx context.Context, portal *bridgev2.Portal)
 			r.Info.Members.MemberMap = makeNoteToSelfMembers(portal.OtherUserID, r.Info.Members.MemberMap[portal.OtherUserID].UserInfo)
 		}
 	}
+	r.fillGroupThreadName(ctx)
 	return r.Info, nil
 }
 
